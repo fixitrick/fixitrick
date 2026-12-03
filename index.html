@@ -2455,9 +2455,22 @@ function printEst(){
   // Payment Terms now print under the total on every estimate (Nov 20, 2026),
   // so the footer no longer falls back to them (avoids showing them twice).
   var html=buildPrint(d,"ESTIMATE",d.estNum||"EST-???",schedLine+"Valid until: "+vd.toLocaleDateString()+"\n"+(d.notes||""));
-  var w=window.open("","_blank");if(w){w.document.write(html);w.document.close();w.print()}
+  var w=window.open("","_blank");if(w){w.document.write(html);w.document.close();printWhenReady(w)}
 }
-function printInv(id){var inv=null;for(var i=0;i<invs.length;i++){if(invs[i].id===id){inv=invs[i];break}}if(!inv)return;var html=buildPrint(inv,"INVOICE",inv.invNum,inv.paid?("Paid in full"+(inv.paidAt?" on "+new Date(inv.paidAt).toLocaleDateString():"")+". Thank you for your business!"):("Due: "+new Date(inv.dueDate).toLocaleDateString()+"\n"+S.terms));var w=window.open("","_blank");if(w){w.document.write(html);w.document.close();w.print()}}
+// Opens the print dialog only after the logo image has finished loading
+// (Dec 2026). Printing right away showed an empty box where the logo goes.
+function printWhenReady(w){
+  var done=false;
+  function go(){if(done)return;done=true;try{w.focus();w.print()}catch(e){}}
+  var imgs=w.document.images,left=imgs.length;
+  if(!left){go();return}
+  for(var i=0;i<imgs.length;i++){
+    if(imgs[i].complete){if(--left===0)go()}
+    else{imgs[i].onload=imgs[i].onerror=function(){if(--left===0)go()}}
+  }
+  setTimeout(go,1500); // safety net: print anyway after 1.5 seconds
+}
+function printInv(id){var inv=null;for(var i=0;i<invs.length;i++){if(invs[i].id===id){inv=invs[i];break}}if(!inv)return;var html=buildPrint(inv,"INVOICE",inv.invNum,inv.paid?("Paid in full"+(inv.paidAt?" on "+new Date(inv.paidAt).toLocaleDateString():"")+". Thank you for your business!"):("Due: "+new Date(inv.dueDate).toLocaleDateString()+"\n"+S.terms));var w=window.open("","_blank");if(w){w.document.write(html);w.document.close();printWhenReady(w)}}
 async function emailEst(){
   var id=document.getElementById("feid").value;
   if(!id){toast("Save first");return}
