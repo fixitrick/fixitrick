@@ -166,6 +166,10 @@ textarea{resize:vertical;min-height:64px}
     <div class="ct">Approved — Not Yet Scheduled</div>
     <div id="unscheduled-list"></div>
   </div>
+  <div class="owed-card" id="expired-section" style="display:none">
+    <div class="ct">Estimates Past Their Valid-Until Date</div>
+    <div id="expired-list"></div>
+  </div>
   <div class="owed-card" id="unsent-section" style="display:none">
     <div class="ct">Paid Invoices Not Yet Emailed</div>
     <div id="unsent-list"></div>
@@ -1092,6 +1096,20 @@ function renderDB(){
     return "<div class='owed-row' style='"+border+";padding-left:8px;cursor:pointer' onclick='openEF(\""+e.id+"\")'><div style='flex:1'><div class='lin'>"+esc(e.customer||"")+" <span style='font-size:10px;font-weight:600;color:var(--muted)'>"+age+"</span></div><div class='lim'>"+esc(e.estNum||"")+" \u00b7 "+fmt(e.total)+"</div></div></div>";
   }).join(""):"<div class='es' style='padding:1rem'>Nothing approved and unscheduled.</div>";
 
+  // Sent estimates past their valid-until date (v76, December 6, 2026; Section 85).
+  // An estimate the customer never answers stays "sent" forever: in Open estimates
+  // value, "undecided" in Win Rate, and in the always-loaded open set (50.2). This
+  // lists them, oldest expiry first, so each can be closed out with one tap (or opened
+  // first). Valid-until = when it was last emailed (else when it was created) plus the
+  // validity days in Settings, the same S.valid||30 rule the printed estimate uses.
+  // Nothing is declined automatically. Sent estimates are always loaded (open set).
+  var expired=ests.filter(function(e){return e.status==="sent"&&estValidUntil(e)<Date.now()}).sort(function(a,b){return estValidUntil(a)-estValidUntil(b)});
+  document.getElementById("expired-section").style.display="block";
+  document.getElementById("expired-list").innerHTML=expired.length?expired.map(function(e){
+    var vu=estValidUntil(e);
+    return "<div class='owed-row' style='border-left:3px solid #dc3545;padding-left:8px'><div style='flex:1'><div class='lin'>"+esc(e.customer||"")+" <span style='font-size:10px;font-weight:600;color:var(--muted)'>expired "+new Date(vu).toLocaleDateString(undefined,{month:"short",day:"numeric"})+"</span></div><div class='lim'>"+esc(e.estNum||"")+" · "+fmt(e.total)+"</div></div><div style='display:flex;gap:6px;align-items:center'><button class='bs2' style='padding:4px 9px;font-size:11px' onclick='openEF(\""+e.id+"\")'>Open</button><button class='bs2' style='padding:4px 9px;font-size:11px;color:#b02a37' onclick='declineExpiredEst(\""+e.id+"\")'>Declined</button></div></div>";
+  }).join(""):"<div class='es' style='padding:1rem'>No sent estimates past their valid-until date.</div>";
+
   // Paid invoices not yet emailed (v58; was unpaid ones in v53). Rick emails an
   // invoice once it's paid, as the customer's paid copy, so this lists paid invoices
   // never emailed, oldest payment first. Unpaid invoices are tracked by "Outstanding
@@ -1913,6 +1931,35 @@ async function updateLeadStatus(id,stat,silent){
 // markStat()'s decline-marks-lead-lost path calls updateLeadStatus() directly and is
 // unchanged. Business Process Section 81.
 var EST_COMMITTED_STATUSES=["approved","scheduled","in_progress","complete"];// customer said yes; not cancellable from Pipeline
+// Valid-until for a sent estimate (v76): last emailed, else created, plus the
+// validity days in Settings (S.valid||30, same as printEst()).
+function estValidUntil(e){
+  var base=e.emailedAt?(typeof e.emailedAt==="number"?e.emailedAt:Date.parse(e.emailedAt)):e.created;
+  if(!base||isNaN(base))base=e.created||Date.now();
+  var d=new Date(base);d.setDate(d.getDate()+(S.valid||30));d.setHours(23,59,59,999);// good through the end of that day
+  return d.getTime();
+}
+// Dashboard "Declined" on an expired estimate (v76). Same result as Declined on the
+// estimate itself: the estimate is declined (fresh server copy first, via
+// declineUndecidedEsts()), and its lead is marked lost if no other estimate on that
+// lead is still non-declined, the same rule markStat() uses.
+async function declineExpiredEst(id){
+  var e=null;for(var i=0;i<ests.length;i++){if(ests[i].id===id){e=ests[i];break}}
+  if(!e)return;
+  if(e.status!=="sent"){toast("That estimate is already "+String(e.status).replace("_"," "));renderDB();return;}
+  if(!confirm("Mark "+(e.estNum||"this estimate")+" for "+(e.customer||"this customer")+" ("+fmt(e.total)+") declined?\n\nIts valid-until date was "+new Date(estValidUntil(e)).toLocaleDateString()+". No email is sent to the customer."))return;
+  var n=await declineUndecidedEsts([e]);
+  if(n<0){renderDB();return;}
+  var leadMsg="";
+  if(e.leadId){
+    var stillOpen=false;
+    for(var k=0;k<ests.length;k++){if(ests[k].leadId===e.leadId&&ests[k].id!==id&&ests[k].status!=="declined"){stillOpen=true;break}}
+    var ld=null;for(var j=0;j<leads.length;j++){if(leads[j].id===e.leadId){ld=leads[j];break}}
+    if(!stillOpen&&ld&&ld.status!=="lost"){await updateLeadStatus(e.leadId,"lost",true);leadMsg=" — lead marked lost";}
+  }
+  persistLocal();renderDB();
+  toast("Status: declined"+leadMsg);
+}
 function estLabel(e){return(e.estNum||"estimate")+" ("+String(e.status).replace("_"," ")+")";}
 // Shared by the Pipeline dropdown and Delete (v73). Message for a lead whose job is
 // committed, or null if it has none.
