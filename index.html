@@ -1903,6 +1903,9 @@ async function updateLeadStatus(id,stat,silent){
 //    confirm), so a mis-tap here can never cancel a booked job.
 //  - Won, with any open estimate: refused. Won is set by invoicing (toInvoice), and a
 //    won lead leaves the Pipeline for good, so setting it by hand hid live jobs.
+// v73 (Section 82): "won" is no longer offered in the dropdown at all (invoicing is the
+// only thing that sets it); marking lost offers to cancel an upcoming visit; and Delete
+// (delLead) handles the lead's estimates the same way lost does.
 //  - Anything else: exactly as before (updateLeadStatus).
 // Before declining, each estimate is re-read from the server, and only its status is
 // changed on that fresh copy, so a stale device can't overwrite an approval or newer
@@ -1910,30 +1913,21 @@ async function updateLeadStatus(id,stat,silent){
 // markStat()'s decline-marks-lead-lost path calls updateLeadStatus() directly and is
 // unchanged. Business Process Section 81.
 var EST_COMMITTED_STATUSES=["approved","scheduled","in_progress","complete"];// customer said yes; not cancellable from Pipeline
-async function setLeadStatusFromPipeline(id,stat){
-  var l=null;for(var i=0;i<leads.length;i++){if(leads[i].id===id){l=leads[i];break}}
-  if(!l)return;
-  if(stat!=="lost"&&stat!=="won"){await updateLeadStatus(id,stat);return;}
-  var mine=ests.filter(function(e){return e.leadId===id});
-  var label=function(e){return(e.estNum||"estimate")+" ("+String(e.status).replace("_"," ")+")";};
-  if(stat==="won"){
-    var open=mine.filter(function(e){return statusIn(e.status,EST_OPEN_STATUSES)});
-    if(open.length){
-      alert("Won is set automatically when the job is invoiced.\n\n"+(l.name||"This lead")+" still has "+open.map(label).join(", ")+". Finish it with Complete & Invoice, or decline it on the estimate.");
-      renderLL();return;
-    }
-    await updateLeadStatus(id,stat);return;
-  }
-  var committed=mine.filter(function(e){return statusIn(e.status,EST_COMMITTED_STATUSES)});
-  if(committed.length){
-    var e0=committed[0];
-    alert((l.name||"This lead")+" has a job the customer agreed to: "+committed.map(label).join(", ")+".\n\n"+(e0.status==="complete"?"It's finished and waiting to be invoiced, so it can't be marked lost.":"To close it out, open the estimate and use Cancel Job. That also clears the calendar and marks the lead lost."));
-    renderLL();return;
-  }
-  var undecided=mine.filter(function(e){return statusIn(e.status,EST_UNDECIDED_STATUSES)});
-  if(!undecided.length){await updateLeadStatus(id,stat);return;}
-  if(!confirm("Mark "+(l.name||"this lead")+" lost?\n\nThis also declines "+undecided.map(label).join(", ")+", so it no longer counts as open and gets no follow-up email.")){renderLL();return;}
-  // Fresh server copies first; stop if any has moved past undecided on another device.
+function estLabel(e){return(e.estNum||"estimate")+" ("+String(e.status).replace("_"," ")+")";}
+// Shared by the Pipeline dropdown and Delete (v73). Message for a lead whose job is
+// committed, or null if it has none.
+function committedJobMessage(l,action){
+  var committed=ests.filter(function(e){return e.leadId===l.id&&statusIn(e.status,EST_COMMITTED_STATUSES)});
+  if(!committed.length)return null;
+  var e0=committed[0];
+  return (l.name||"This lead")+" has a job the customer agreed to: "+committed.map(estLabel).join(", ")+".\n\n"+(e0.status==="complete"?"It's finished and waiting to be invoiced, so it can't be "+action+".":"To close it out, open the estimate and use Cancel Job. That also clears the calendar and marks the lead lost.");
+}
+function undecidedEstsFor(leadId){return ests.filter(function(e){return e.leadId===leadId&&statusIn(e.status,EST_UNDECIDED_STATUSES)});}
+// Declines the given draft/sent estimates (v72 logic, moved here in v73). Each is re-read
+// from the server first and only its status is changed on that fresh copy; if any has
+// moved past sent on another device, nothing is changed and it returns -1. Offline, the
+// loaded copy is used. Returns how many were declined.
+async function declineUndecidedEsts(undecided){
   var fresh=[];
   for(var k=0;k<undecided.length;k++){
     var e=undecided[k],cur=e;
@@ -1942,7 +1936,7 @@ async function setLeadStatusFromPipeline(id,stat){
     if(!statusIn(cur.status,EST_UNDECIDED_STATUSES)){
       if(cur.status!=="declined"){
         alert((cur.estNum||"An estimate")+" is now "+String(cur.status).replace("_"," ")+" (changed on another device). Nothing was changed. Close and reopen the app, then check it.");
-        renderLL();return;
+        renderLL();return -1;
       }
       for(var q=0;q<ests.length;q++){if(ests[q].id===cur.id){ests[q]=cur;break}}// already declined elsewhere: just catch this device up
       continue;
@@ -1959,9 +1953,38 @@ async function setLeadStatusFromPipeline(id,stat){
     var feid=document.getElementById("feid");
     if(feid&&feid.value===f.id){document.getElementById("fstat").value="declined";updBtns("declined");}
   }
-  await updateLeadStatus(id,"lost",true);
   if(typeof renderEL==="function"&&document.getElementById("v-est")&&document.getElementById("v-est").classList.contains("on"))renderEL();
-  toast("Lead marked lost"+(fresh.length?" — "+fresh.length+" estimate"+(fresh.length>1?"s":"")+" declined":""));
+  return fresh.length;
+}
+function visitDayLabel(l){return new Date(l.visitDate).toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"});}
+async function setLeadStatusFromPipeline(id,stat){
+  var l=null;for(var i=0;i<leads.length;i++){if(leads[i].id===id){l=leads[i];break}}
+  if(!l)return;
+  if(stat!=="lost"&&stat!=="won"){await updateLeadStatus(id,stat);return;}
+  if(stat==="won"){
+    // "won" left the dropdown in v73; kept as a guard in case it's ever reached another way.
+    var open=ests.filter(function(e){return e.leadId===id&&statusIn(e.status,EST_OPEN_STATUSES)});
+    if(open.length){
+      alert("Won is set automatically when the job is invoiced.\n\n"+(l.name||"This lead")+" still has "+open.map(estLabel).join(", ")+". Finish it with Complete & Invoice, or decline it on the estimate.");
+      renderLL();return;
+    }
+    await updateLeadStatus(id,stat);return;
+  }
+  var msg=committedJobMessage(l,"marked lost");
+  if(msg){alert(msg);renderLL();return;}
+  var undecided=undecidedEstsFor(id);
+  if(undecided.length&&!confirm("Mark "+(l.name||"this lead")+" lost?\n\nThis also declines "+undecided.map(estLabel).join(", ")+", so it no longer counts as open and gets no follow-up email.")){renderLL();return;}
+  // Upcoming visit (v73): offer to cancel it, so the calendar doesn't keep a visit for a
+  // closed lead. Keeping it is allowed; the customer is never emailed either way.
+  var cancelVisitToo=false;
+  if(l.visitDate&&!visitIsOver(l)){
+    cancelVisitToo=confirm("Also cancel the visit on "+visitDayLabel(l)+"?\n\nOK removes it from your calendar. Cancel keeps it. The customer isn't emailed either way, so let them know if needed.");
+  }
+  var n=0;
+  if(undecided.length){n=await declineUndecidedEsts(undecided);if(n<0)return;}
+  if(cancelVisitToo){l.visitDate=null;await zohoDeleteEvent("lead",id);if(typeof renderSched==="function")renderSched();}
+  await updateLeadStatus(id,"lost",true);
+  toast("Lead marked lost"+(n?" — "+n+" estimate"+(n>1?"s":"")+" declined":"")+(cancelVisitToo?" — visit canceled":""));
 }
 function convertLead(id){
   var l=null;for(var i=0;i<leads.length;i++){if(leads[i].id===id){l=leads[i];break}}
@@ -2101,7 +2124,7 @@ var GROUP_INFO={
 };
 function isLeadOpen(l){return l.status!=="won"&&l.status!=="lost";}// single definition of "open" — was independently re-written in 4 places; consolidated here
 function renderLeadRow(l){
-  var statOpts=LEAD_STATUSES.map(function(s){return'<option value="'+s+'"'+(l.status===s?" selected":"")+'>'+s+'</option>'}).join("");
+  var statOpts=LEAD_STATUSES.filter(function(s){return s!=="won"||l.status==="won"}).map(function(s){return'<option value="'+s+'"'+(l.status===s?" selected":"")+'>'+s+'</option>'}).join("");
   var isOpen=isLeadOpen(l);
   var age=ageLabel(l.created);
   var border=ageBorder(l.created);
@@ -2196,7 +2219,22 @@ async function markOutOfArea(id){
   // exactly one deletion code path (matches the same reasoning in the Edge Function itself).
   await delLead(id,true);
 }
-async function delLead(id,skipConfirm){if(!skipConfirm&&!confirm("Delete this lead? This can't be undone."))return;var hadVisit=false;for(var i=0;i<leads.length;i++){if(leads[i].id===id){hadVisit=!!leads[i].visitDate;break}}leads=leads.filter(function(l){return l.id!==id});renderLL();toast("Lead deleted");if(hadVisit){await zohoDeleteEvent("lead",id);}var ok=await qDel("fir_leads",id);persistLocal();if(!ok)toast("Deleted locally — will sync when back online");}
+// v73 (Section 82): Delete now handles the lead's estimates the same way marking it lost
+// does. A committed job blocks the delete; draft/sent estimates are declined after one
+// confirm, so they don't stay open (Dashboard, Win Rate, follow-up email) with their lead
+// gone. Not in Area passes skipConfirm (it already asked); it only appears on untouched
+// leads, which have no estimate, but is handled the same way regardless.
+async function delLead(id,skipConfirm){
+  var l0=null;for(var i0=0;i0<leads.length;i0++){if(leads[i0].id===id){l0=leads[i0];break}}
+  var undecided=[];
+  if(l0){
+    var msg=committedJobMessage(l0,"deleted");
+    if(msg){alert(msg);return;}
+    undecided=undecidedEstsFor(id);
+  }
+  if(!skipConfirm&&!confirm(undecided.length?("Delete "+(l0.name||"this lead")+"? This can't be undone.\n\nThis also declines "+undecided.map(estLabel).join(", ")+", so it no longer counts as open and gets no follow-up email."):"Delete this lead? This can't be undone."))return;
+  if(undecided.length){var n=await declineUndecidedEsts(undecided);if(n<0)return;}
+var hadVisit=false;for(var i=0;i<leads.length;i++){if(leads[i].id===id){hadVisit=!!leads[i].visitDate;break}}leads=leads.filter(function(l){return l.id!==id});renderLL();toast("Lead deleted");if(hadVisit){await zohoDeleteEvent("lead",id);}var ok=await qDel("fir_leads",id);persistLocal();if(!ok)toast("Deleted locally — will sync when back online");}
 
 
 async function clearAllData(){
