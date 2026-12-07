@@ -1890,6 +1890,79 @@ async function updateLeadStatus(id,stat,silent){
   persistLocal();
   renderLL();renderDB();if(!silent)toast("Status updated");
 }
+// Pipeline status dropdown (v72, December 6, 2026). The Dashboard, Win Rate, Reports and
+// the estimate-followup email all read ESTIMATE status, never lead status, so marking a
+// lead lost here used to leave its estimate at "sent": still counted as undecided, still
+// in Open estimates value, and still eligible for a follow-up email. Now:
+//  - Lost, with estimates still at draft or sent: one confirm, then the lead is marked
+//    lost AND those estimates are declined (drafts too; a lost lead is a lost deal).
+//    Cancel changes nothing. There is deliberately no "lost but leave the estimate open"
+//    choice, since that is the mismatch this fixes.
+//  - Lost, with a job at approved/scheduled/in progress/complete: refused. Cancelling
+//    committed work stays on the estimate's own Cancel Job (calendar removal, its own
+//    confirm), so a mis-tap here can never cancel a booked job.
+//  - Won, with any open estimate: refused. Won is set by invoicing (toInvoice), and a
+//    won lead leaves the Pipeline for good, so setting it by hand hid live jobs.
+//  - Anything else: exactly as before (updateLeadStatus).
+// Before declining, each estimate is re-read from the server, and only its status is
+// changed on that fresh copy, so a stale device can't overwrite an approval or newer
+// edits made elsewhere. Offline, it uses the loaded copy, like every other save.
+// markStat()'s decline-marks-lead-lost path calls updateLeadStatus() directly and is
+// unchanged. Business Process Section 81.
+var EST_COMMITTED_STATUSES=["approved","scheduled","in_progress","complete"];// customer said yes; not cancellable from Pipeline
+async function setLeadStatusFromPipeline(id,stat){
+  var l=null;for(var i=0;i<leads.length;i++){if(leads[i].id===id){l=leads[i];break}}
+  if(!l)return;
+  if(stat!=="lost"&&stat!=="won"){await updateLeadStatus(id,stat);return;}
+  var mine=ests.filter(function(e){return e.leadId===id});
+  var label=function(e){return(e.estNum||"estimate")+" ("+String(e.status).replace("_"," ")+")";};
+  if(stat==="won"){
+    var open=mine.filter(function(e){return statusIn(e.status,EST_OPEN_STATUSES)});
+    if(open.length){
+      alert("Won is set automatically when the job is invoiced.\n\n"+(l.name||"This lead")+" still has "+open.map(label).join(", ")+". Finish it with Complete & Invoice, or decline it on the estimate.");
+      renderLL();return;
+    }
+    await updateLeadStatus(id,stat);return;
+  }
+  var committed=mine.filter(function(e){return statusIn(e.status,EST_COMMITTED_STATUSES)});
+  if(committed.length){
+    var e0=committed[0];
+    alert((l.name||"This lead")+" has a job the customer agreed to: "+committed.map(label).join(", ")+".\n\n"+(e0.status==="complete"?"It's finished and waiting to be invoiced, so it can't be marked lost.":"To close it out, open the estimate and use Cancel Job. That also clears the calendar and marks the lead lost."));
+    renderLL();return;
+  }
+  var undecided=mine.filter(function(e){return statusIn(e.status,EST_UNDECIDED_STATUSES)});
+  if(!undecided.length){await updateLeadStatus(id,stat);return;}
+  if(!confirm("Mark "+(l.name||"this lead")+" lost?\n\nThis also declines "+undecided.map(label).join(", ")+", so it no longer counts as open and gets no follow-up email.")){renderLL();return;}
+  // Fresh server copies first; stop if any has moved past undecided on another device.
+  var fresh=[];
+  for(var k=0;k<undecided.length;k++){
+    var e=undecided[k],cur=e;
+    try{var row=await fetchOneRow("fir_estimates","id=eq."+encodeURIComponent(e.id));if(row)cur=db2e(row);}
+    catch(err){/* offline: use the loaded copy, same as any other save */}
+    if(!statusIn(cur.status,EST_UNDECIDED_STATUSES)){
+      if(cur.status!=="declined"){
+        alert((cur.estNum||"An estimate")+" is now "+String(cur.status).replace("_"," ")+" (changed on another device). Nothing was changed. Close and reopen the app, then check it.");
+        renderLL();return;
+      }
+      for(var q=0;q<ests.length;q++){if(ests[q].id===cur.id){ests[q]=cur;break}}// already declined elsewhere: just catch this device up
+      continue;
+    }
+    fresh.push(cur);
+  }
+  for(var m=0;m<fresh.length;m++){
+    var f=fresh[m];f.status="declined";
+    var idx=-1;for(var n=0;n<ests.length;n++){if(ests[n].id===f.id){idx=n;break}}
+    if(idx>=0)ests[idx]=f;else ests.push(f);
+    await qUp("fir_estimates",e2db(f));
+    // If this estimate is open on the estimate screen, keep the form in step, so a later
+    // Save there can't put the old status back.
+    var feid=document.getElementById("feid");
+    if(feid&&feid.value===f.id){document.getElementById("fstat").value="declined";updBtns("declined");}
+  }
+  await updateLeadStatus(id,"lost",true);
+  if(typeof renderEL==="function"&&document.getElementById("v-est")&&document.getElementById("v-est").classList.contains("on"))renderEL();
+  toast("Lead marked lost"+(fresh.length?" — "+fresh.length+" estimate"+(fresh.length>1?"s":"")+" declined":""));
+}
 function convertLead(id){
   var l=null;for(var i=0;i<leads.length;i++){if(leads[i].id===id){l=leads[i];break}}
   if(!l)return;
@@ -2054,7 +2127,7 @@ function renderLeadRow(l){
   // showVisit still includes "contacted"/"quoted" leads with nothing booked, but once you've
   // already talked to someone, sending an out-of-area email reads as strange, not helpful.
   // This only belongs on leads nobody's touched yet, same scope as "Awaiting your action".
-  return "<div class=\"li\" style=\"flex-wrap:wrap;gap:6px;"+border+"\"><div onclick=\"editLead('"+l.id+"')\" style=\"cursor:pointer;flex:1;min-width:160px\"><div class=\"lin\">"+esc(l.name)+"<span style=\"font-size:10px;font-weight:600;margin-left:7px;"+ageColor+"\">"+age+"</span>"+jobBadge+visitBadge+"</div><div class=\"lim\">"+esc(l.source||"")+(l.phone?" · "+telLink(l.phone):"")+(l.address?" · "+mapLink(l.address):"")+(l.jobDesc?"<br>"+esc(l.jobDesc.slice(0,60))+(l.jobDesc.length>60?"...":""):"")+"</div>"+returningLine+dupLine+"</div><div style=\"display:flex;gap:5px;align-items:center;flex-wrap:wrap\"><select style=\"font-size:11px;padding:3px 6px;border-radius:6px;width:auto\" onclick=\"event.stopPropagation()\" onchange=\"updateLeadStatus('"+l.id+"',this.value)\">"+statOpts+"</select>"+(showVisit?"<button class=\"bs2\" style=\"padding:4px 9px;font-size:11px\" onclick=\"event.stopPropagation();openVisitModal('"+l.id+"')\">📅 Visit</button>":"")+(showRebook?"<button class=\"bs2\" style=\"padding:4px 9px;font-size:11px\" onclick=\"event.stopPropagation();openVisitModal('"+l.id+"')\">📅 Rebook visit</button>":"")+(isOpen?"<button class=\"bp\" style=\"padding:4px 9px;font-size:11px\" onclick=\"event.stopPropagation();convertLead('"+l.id+"')\">→ Estimate</button>":"")+(leadNeedsAction(l)?"<button class=\"bs2\" style=\"padding:4px 9px;font-size:11px;color:#888\" onclick=\"event.stopPropagation();markOutOfArea('"+l.id+"')\">Not in Area</button>":"")+"<button class=\"db2\" style=\"color:#dc3545;font-size:15px\" onclick=\"event.stopPropagation();delLead('"+l.id+"')\" title=\"Delete\">🗑</button></div></div>";
+  return "<div class=\"li\" style=\"flex-wrap:wrap;gap:6px;"+border+"\"><div onclick=\"editLead('"+l.id+"')\" style=\"cursor:pointer;flex:1;min-width:160px\"><div class=\"lin\">"+esc(l.name)+"<span style=\"font-size:10px;font-weight:600;margin-left:7px;"+ageColor+"\">"+age+"</span>"+jobBadge+visitBadge+"</div><div class=\"lim\">"+esc(l.source||"")+(l.phone?" · "+telLink(l.phone):"")+(l.address?" · "+mapLink(l.address):"")+(l.jobDesc?"<br>"+esc(l.jobDesc.slice(0,60))+(l.jobDesc.length>60?"...":""):"")+"</div>"+returningLine+dupLine+"</div><div style=\"display:flex;gap:5px;align-items:center;flex-wrap:wrap\"><select style=\"font-size:11px;padding:3px 6px;border-radius:6px;width:auto\" onclick=\"event.stopPropagation()\" onchange=\"setLeadStatusFromPipeline('"+l.id+"',this.value)\">"+statOpts+"</select>"+(showVisit?"<button class=\"bs2\" style=\"padding:4px 9px;font-size:11px\" onclick=\"event.stopPropagation();openVisitModal('"+l.id+"')\">📅 Visit</button>":"")+(showRebook?"<button class=\"bs2\" style=\"padding:4px 9px;font-size:11px\" onclick=\"event.stopPropagation();openVisitModal('"+l.id+"')\">📅 Rebook visit</button>":"")+(isOpen?"<button class=\"bp\" style=\"padding:4px 9px;font-size:11px\" onclick=\"event.stopPropagation();convertLead('"+l.id+"')\">→ Estimate</button>":"")+(leadNeedsAction(l)?"<button class=\"bs2\" style=\"padding:4px 9px;font-size:11px;color:#888\" onclick=\"event.stopPropagation();markOutOfArea('"+l.id+"')\">Not in Area</button>":"")+"<button class=\"db2\" style=\"color:#dc3545;font-size:15px\" onclick=\"event.stopPropagation();delLead('"+l.id+"')\" title=\"Delete\">🗑</button></div></div>";
 }
 function renderLL(){
   var q=(document.getElementById("lead-search")||{}).value||"";
