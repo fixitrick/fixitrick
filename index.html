@@ -394,6 +394,61 @@ var SKEY="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6I
 // --- Auth: gates the whole app behind a logged-in Supabase user ---
 var ATOKEN=null;
 var _refreshTimer=null;
+// --- Sign-in renewal (v77, December 8, 2026; Section 86) ---
+// The app's sign-in (ATOKEN) is good for one hour. The 45-minute timer below renews it,
+// but phones and sleeping laptops pause timers while the app is in the background, so
+// after a long pause the app could come back holding an expired sign-in. Every save and
+// calendar call was then refused with a 401 (the Dec 8 scheduling incident: job save
+// queued, Zoho call refused, "sync failed" mark dropped, false green checkmark later).
+// Fix, in one place: every request to our Supabase project that carries the sign-in
+// goes through the fetch() wrapper below, which renews the sign-in first if it has
+// expired or is within 2 minutes of expiring, and if the server still answers 401,
+// renews once and resends the same request. The app also renews as soon as it comes
+// back to the screen (see the visibilitychange listener near flushQueue's timer).
+// Sign-in requests themselves (/auth/v1/) are left alone.
+var _rawFetch=window.fetch.bind(window);
+function tokenExpMs(t){
+  try{var p=t.split(".")[1].replace(/-/g,"+").replace(/_/g,"/");while(p.length%4)p+="=";return(JSON.parse(atob(p)).exp||0)*1000;}catch(e){return 0;}
+}
+var _refreshing=null;// one renewal at a time; everyone waiting shares the same result
+function refreshSession(){
+  if(_refreshing)return _refreshing;
+  _refreshing=(async function(){
+    var rt=localStorage.getItem("fir:refresh_token");
+    if(!rt)return false;
+    try{
+      var r=await _rawFetch(SURL+"/auth/v1/token?grant_type=refresh_token",{
+        method:"POST",
+        headers:{"apikey":SKEY,"Content-Type":"application/json"},
+        body:JSON.stringify({refresh_token:rt})
+      });
+      var data=await r.json();
+      if(r.ok&&data.access_token){
+        ATOKEN=data.access_token;
+        localStorage.setItem("fir:refresh_token",data.refresh_token);
+        return true;
+      }
+    }catch(e){console.error("Sign-in renewal failed:",e);}
+    return false;
+  })();
+  _refreshing.then(function(){_refreshing=null;},function(){_refreshing=null;});
+  return _refreshing;
+}
+function tokenNeedsRenewal(){return !!ATOKEN&&tokenExpMs(ATOKEN)-Date.now()<120000;}
+window.fetch=async function(url,opts){
+  var u=typeof url==="string"?url:((url&&url.url)||"");
+  var h=opts&&opts.headers;
+  var signedIn=!!ATOKEN&&h&&typeof h==="object"&&!(h instanceof Headers)&&h["Authorization"]==="Bearer "+ATOKEN;
+  if(u.indexOf(SURL)!==0||u.indexOf("/auth/v1/")!==-1||!signedIn)return _rawFetch(url,opts);
+  if(tokenNeedsRenewal())await refreshSession();
+  h["Authorization"]="Bearer "+ATOKEN;
+  var r=await _rawFetch(url,opts);
+  if(r.status===401&&await refreshSession()){
+    h["Authorization"]="Bearer "+ATOKEN;
+    r=await _rawFetch(url,opts);
+  }
+  return r;
+};
 
 function showLogin(errMsg){
   document.getElementById("login-overlay").style.display="flex";
@@ -462,22 +517,7 @@ async function tryResumeSession(){
 
 function startTokenRefreshTimer(){
   if(_refreshTimer)clearInterval(_refreshTimer);
-  _refreshTimer=setInterval(async function(){
-    var rt=localStorage.getItem("fir:refresh_token");
-    if(!rt)return;
-    try{
-      var r=await fetch(SURL+"/auth/v1/token?grant_type=refresh_token",{
-        method:"POST",
-        headers:{"apikey":SKEY,"Content-Type":"application/json"},
-        body:JSON.stringify({refresh_token:rt})
-      });
-      var data=await r.json();
-      if(r.ok&&data.access_token){
-        ATOKEN=data.access_token;
-        localStorage.setItem("fir:refresh_token",data.refresh_token);
-      }
-    }catch(e){}
-  },45*60*1000);
+  _refreshTimer=setInterval(function(){refreshSession();},45*60*1000);// same renewal as refreshSession() (v77)
 }
 
 function logout(){
@@ -567,6 +607,14 @@ async function callQueuedFn(fn,data,label){
   if(!j||!j.ok)throw new Error(label+" retry failed: "+((j&&j.error)||"no ok flag"));
   return j;
 }
+// Records a calendar retry's success (v77). Saved directly, since this runs inside the
+// queue; if that save fails, the record is queued like any other change.
+async function saveSyncedFlag(table,row){
+  row.zoho_sync_ok=true;
+  try{await sbUp(table,row);}catch(e){queueWrite(table,"upsert",row);}
+  persistLocal();
+  if(document.getElementById("v-sched")&&document.getElementById("v-sched").classList.contains("on"))renderSched();
+}
 var flushing=false;// one flush at a time: the 30-second timer, reconnecting, and a
 // successful save can each start one, and overlapping runs could send a change twice
 async function flushQueue(){
@@ -581,7 +629,20 @@ async function flushQueue(){
         else if(item.op==="zoho-delete"){await callQueuedFn("zoho-delete-event",item.data,"Zoho delete");}
         else if(item.op==="zoho-lead-visit"){
           await callQueuedFn("zoho-lead-visit",item.data,"Zoho visit");
-          for(var li=0;li<leads.length;li++){if(leads[li].id===item.data.leadId){leads[li].zohoSyncOk=true;break}}
+          // Save the fixed status too (v77); it used to change only on this device, so
+          // after a restart the visit showed "sync failed" again even though it synced.
+          for(var li=0;li<leads.length;li++){if(leads[li].id===item.data.leadId){leads[li].zohoSyncOk=true;await saveSyncedFlag("fir_leads",l2db(leads[li]));break}}
+        }
+        else if(item.op==="zoho-schedule"){
+          // Job calendar retry (v77). Skipped if the job is no longer on the calendar in
+          // the app (unscheduled, cancelled, invoiced or deleted since), so a retry can
+          // never re-add a job you took off, or fail forever and hold up the queue.
+          var qe=null;for(var ei=0;ei<ests.length;ei++){if(ests[ei].id===item.data.estimateId){qe=ests[ei];break}}
+          if(qe&&qe.schedDate&&statusIn(qe.status,EST_ACTIVE_JOB_STATUSES)){
+            await callQueuedFn("zoho-schedule-event",item.data,"Zoho job");
+            qe.zohoSyncOk=true;
+            await saveSyncedFlag("fir_estimates",e2db(qe));
+          }
         }
         else{await sbDel(item.table,item.data);}
         pendingQueue=pendingQueue.filter(function(x){return x.qid!==item.qid});
@@ -604,11 +665,11 @@ async function flushQueue(){
   }
 }
 // Plain-language description of a queued change, for the "couldn't save" list.
-var Q_TABLE_NAMES={fir_estimates:"Estimate",fir_invoices:"Invoice",fir_leads:"Lead",fir_clients:"Client",fir_expenses:"Expense",fir_personal_events:"Personal event",fir_settings:"Settings","zoho-delete-event":"Calendar removal","zoho-lead-visit":"Calendar visit"};
+var Q_TABLE_NAMES={fir_estimates:"Estimate",fir_invoices:"Invoice",fir_leads:"Lead",fir_clients:"Client",fir_expenses:"Expense",fir_personal_events:"Personal event",fir_settings:"Settings","zoho-delete-event":"Calendar removal","zoho-lead-visit":"Calendar visit","zoho-schedule-event":"Calendar job"};
 function describeQueued(it){
   var kind=Q_TABLE_NAMES[it.table]||it.table;
   if(it.op==="delete")return"Delete "+kind.toLowerCase()+" ("+it.data+")";
-  if(it.op==="zoho-delete"||it.op==="zoho-lead-visit")return kind+" sync";
+  if(it.op==="zoho-delete"||it.op==="zoho-lead-visit"||it.op==="zoho-schedule")return kind+" sync";
   var d=it.data||{};
   var bits=[d.est_num,d.inv_num,d.customer,d.name,d.title,d.description].filter(function(x){return x}).slice(0,2);
   return kind+(bits.length?": "+bits.join(", "):"");
@@ -693,6 +754,13 @@ function persistLocal(){
 }
 window.addEventListener("online",function(){flushQueue();});
 setInterval(function(){if(pendingQueue.length)flushQueue();},30000);
+// Coming back to the screen (v77): renew the sign-in right away if it expired while the
+// app was in the background, then send anything that queued up meanwhile.
+document.addEventListener("visibilitychange",async function(){
+  if(document.visibilityState!=="visible"||!ATOKEN)return;
+  if(tokenNeedsRenewal())await refreshSession();
+  if(pendingQueue.length)flushQueue();
+});
 
 var S={biz:"FixItRick Home Repair Services",phone:"614-966-2311",email:"rickh@fixitrick.com",web:"fixitrick.com",rate:100,markup:20,tax:0,terms:"Payment due within 30 days. Checks payable to Rick H.\nVenmo/Zelle: 614-966-2311",valid:30,due:30,nextEst:1,nextInv:1};
 function ls(k,v){if(v===undefined){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}}else{localStorage.setItem(k,JSON.stringify(v))}}
@@ -792,6 +860,12 @@ function toast(msg){var t=document.getElementById("toast");t.textContent=msg;t.s
 async function load(){
   syncBadge("Syncing...",null);
   try{
+    // Send queued changes BEFORE reading from the server (v77). Reading first meant a
+    // change still waiting in the queue (e.g. a job scheduled while the sign-in had
+    // expired) was missing from what the app showed after a restart, even though it
+    // reached the server a moment later: the Dec 8 job that wasn't on the Schedule tab.
+    pendingQueue=qLoad();
+    if(pendingQueue.length)await flushQueue();
     var cutoff=loadCutoff();
     var estOr="or=(created_at.gte."+cutoff+","+pgStatusIn(EST_OPEN_STATUSES)+")";
     var invOr="or=(created_at.gte."+cutoff+",paid.eq.false)";
@@ -811,7 +885,6 @@ async function load(){
     try{personalEvents=(await rp.json()).map(db2pe);}catch(e){personalEvents=[]}
     var sd=await rs.json();
     if(sd&&sd[0]&&sd[0].data){S=Object.assign(S,sd[0].data);}
-    pendingQueue=qLoad();
     if(pendingQueue.length){await flushQueue();}else{syncBadge("Synced",true);}
   }catch(err){
     console.error("Load error:",err);
@@ -2966,9 +3039,11 @@ async function saveVisit(){
     var zr=await fetch(SURL+"/functions/v1/zoho-lead-visit",{method:"POST",headers:{"Authorization":"Bearer "+ATOKEN,"apikey":SKEY,"Content-Type":"application/json"},body:JSON.stringify({leadId:leadId,durationMin:dur})});
     var zj=await zr.json();
     if(!zr.ok||!zj.ok){throw new Error((zj&&zj.error)||zr.status);}
-  }catch(zerr){console.error("Zoho visit sync failed, will retry later:",zerr);zohoOk=false;queueWrite("zoho-lead-visit","zoho-lead-visit",{leadId:leadId,durationMin:dur});}
+  }catch(zerr){console.error("Zoho visit sync failed, will retry later:",zerr);zohoOk=false;}
   l.zohoSyncOk=zohoOk;
-  try{await sbUp("fir_leads",Object.assign(l2db(l),{zoho_sync_ok:zohoOk}));}catch(e){}
+  await qUp("fir_leads",Object.assign(l2db(l),{zoho_sync_ok:zohoOk}));// queued, not dropped (v77)
+  // Retry queued after the save above (v77), so its "synced" mark can't be overwritten.
+  if(!zohoOk)queueWrite("zoho-lead-visit","zoho-lead-visit",{leadId:leadId,durationMin:dur});
   closeVisitModal();
   renderLL();
   renderSched();
@@ -3023,7 +3098,7 @@ async function savePersonalEvent(){
     if(!zj.ok){console.error("Zoho sync failed:",zj.error);zohoOk=false;}
   }catch(zerr){console.error("Zoho sync error:",zerr);zohoOk=false;}
   p.zohoSyncOk=zohoOk;
-  try{await sbUp("fir_personal_events",Object.assign(pe2db(p),{zoho_sync_ok:zohoOk}));}catch(e){}
+  await qUp("fir_personal_events",Object.assign(pe2db(p),{zoho_sync_ok:zohoOk}));// queued, not dropped (v77)
   closePersonalEventModal();
   renderSched();
   toast(zohoOk?("Added "+title):(title+" added, but calendar sync failed"));
@@ -3076,7 +3151,15 @@ async function confirmSched(){
     if(!zj.ok){console.error("Zoho sync failed:",zj.error);zohoOk=false;}
   }catch(zerr){console.error("Zoho sync error:",zerr);zohoOk=false;}
   d.zohoSyncOk=zohoOk;
-  try{await sbUp("fir_estimates",Object.assign(e2db(d),{zoho_sync_ok:zohoOk}));}catch(e){}
+  // Recorded through the queue (v77). It used to be a direct save whose failure was
+  // silently ignored, so when the sign-in had expired the "sync failed" mark was lost
+  // and the job later showed a green checkmark it never earned.
+  await qUp("fir_estimates",Object.assign(e2db(d),{sched_date:schedTs,sched_duration_min:dur,zoho_sync_ok:zohoOk}));
+  // A failed calendar sync is retried automatically from the queue (v77), the same way
+  // lead visits are, so the job reaches Zoho without anyone tapping Retry. Queued AFTER
+  // the save above, so a retry's "synced" mark can't be overwritten by that save.
+  if(!zohoOk)queueWrite("zoho-schedule-event","zoho-schedule",{estimateId:id,durationMin:dur});
+  persistLocal();
   document.getElementById("fstat").value="scheduled";
   closeSchedPicker();
   updBtns("scheduled");
@@ -3110,7 +3193,7 @@ async function retryZohoSync(id){
   for(var i=0;i<ests.length;i++){
     if(ests[i].id===id){
       ests[i].zohoSyncOk=ok;
-      try{await sbUp("fir_estimates",Object.assign(e2db(ests[i]),{zoho_sync_ok:ok}));}catch(e){}
+      await qUp("fir_estimates",Object.assign(e2db(ests[i]),{zoho_sync_ok:ok}));// queued, not dropped (v77)
       if(document.getElementById("feid")&&document.getElementById("feid").value===id)showSchedDate(ests[i].schedDate,ok);
       break;
     }
