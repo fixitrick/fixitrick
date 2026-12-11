@@ -1168,7 +1168,7 @@ function renderProfitPipeline(){
     return line((r===0?"This week · ":"")+md(starts[r])+" – "+md(starts[r+1]-DAY),jobsLbl(x.jobs),x.profit);
   }).join("");
   html+=line("Total, next 4 weeks",jobsLbl(totJobs)+" booked",totProfit,"border-bottom:2px solid var(--border)");
-  html+=line("Open estimates sent","not in total · "+sent.length+(sent.length===1?" estimate":" estimates")+" awaiting a yes",sentProfit,"opacity:.8");
+  html+=line("Possible if approved",sent.length+(sent.length===1?" sent estimate":" sent estimates")+" awaiting a yes · not counted in the total above",sentProfit,"opacity:.8");
   html+="<div style='font-size:11px;color:var(--faint);padding:6px 8px 0'>Profit = labor + materials markup − discount. Material cost and tax not included.</div>";
   document.getElementById("profit-section").style.display="block";
   document.getElementById("profit-list").innerHTML=html;
