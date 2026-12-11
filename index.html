@@ -150,7 +150,7 @@ textarea{resize:vertical;min-height:64px}
 </div>
 <div id="v-db" class="view on">
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:.85rem">
-    <div class="card" style="margin:0"><div class="ct">Profit Collected</div><div id="dcoll" style="font-size:24px;font-weight:700;color:var(--g)">-</div><div style="font-size:11px;color:var(--faint);margin-top:4px">Labor + markup, paid invoices created in the last 90 days</div></div>
+    <div class="card" style="margin:0"><div class="ct">Profit Collected</div><div id="dcoll" style="font-size:24px;font-weight:700;color:var(--g)">-</div><div style="font-size:11px;color:var(--faint);margin-top:4px">From paid invoices, last 90 days</div><div id="dcollwk" style="font-size:13px;font-weight:700;color:var(--g);margin-top:6px">-</div></div>
     <div class="card" style="margin:0"><div class="ct">Win Rate</div><div id="dwr" style="font-size:24px;font-weight:700;color:var(--g)">-</div><div class="wbar"><div class="wfill" id="dwf" style="width:0%"></div></div><div style="font-size:11px;color:var(--faint);margin-top:4px" id="dwsub">-</div></div>
   </div>
   <div class="owed-card" id="profit-section" style="display:none">
@@ -1168,7 +1168,7 @@ function renderProfitPipeline(){
     return line((r===0?"This week · ":"")+md(starts[r])+" – "+md(starts[r+1]-DAY),jobsLbl(x.jobs),x.profit);
   }).join("");
   html+=line("Total, next 4 weeks",jobsLbl(totJobs)+" booked",totProfit,"border-bottom:2px solid var(--border)");
-  html+=line("Possible if approved",sent.length+(sent.length===1?" sent estimate":" sent estimates")+" awaiting a yes · not counted in the total above",sentProfit,"opacity:.8");
+  html+=line("Additional if approved",sent.length+(sent.length===1?" sent estimate":" sent estimates")+" awaiting a yes · on top of the total above",sentProfit,"opacity:.8");
   html+="<div style='font-size:11px;color:var(--faint);padding:6px 8px 0'>Profit = labor + materials markup − discount. Material cost and tax not included.</div>";
   document.getElementById("profit-section").style.display="block";
   document.getElementById("profit-list").innerHTML=html;
@@ -1194,7 +1194,14 @@ function renderDB(){
   // Profit Collected (v78): labor + markup - discount on these invoices, not their full
   // totals. Same invoices as before (paid, created in the window).
   var coll=invs.filter(function(i){return i.paid&&i.created>=dashCutoff}).reduce(function(a,i){return a+invProfit(i)},0);
+  // This week (v78): same profit, counted by the day each invoice was marked PAID,
+  // Monday to Sunday (the Profit Pipeline's weeks), so it shows money received this
+  // week. Unpaid invoices are always loaded, so one paid this week is always here.
+  var wkNow=new Date(),wkStart=new Date(wkNow.getFullYear(),wkNow.getMonth(),wkNow.getDate());
+  wkStart.setDate(wkStart.getDate()-((wkStart.getDay()+6)%7));
+  var collWk=invs.filter(function(i){return i.paid&&i.paidAt&&i.paidAt>=wkStart.getTime()}).reduce(function(a,i){return a+invProfit(i)},0);
   document.getElementById("dcoll").textContent=fmt(coll);
+  document.getElementById("dcollwk").textContent=fmt(collWk)+" this week";
   var wonStatuses=EST_WON_STATUSES;
   var appr=winEsts.filter(function(e){return wonStatuses.indexOf(e.status)!==-1}).length;
   var decl=winEsts.filter(function(e){return e.status==="declined"}).length;
