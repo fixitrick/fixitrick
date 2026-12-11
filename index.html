@@ -24,9 +24,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;ba
 .view{display:none}.view.on{display:block}
 .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:.85rem 1rem;margin-bottom:.85rem}
 .ct{font-size:10px;font-weight:700;color:var(--faint);text-transform:uppercase;letter-spacing:.1em;margin-bottom:9px}
-.sg{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:.85rem}
-.sc{background:var(--bg);border-radius:8px;padding:11px;text-align:center;border-left:3px solid var(--au)}
-.sv{font-size:18px;font-weight:700;color:var(--g)}.sl{font-size:10px;color:var(--faint);margin-top:2px}
 .li{display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px solid #f5f5f5}
 .li:last-child{border-bottom:none}
 .lin{font-size:13px;font-weight:600}.lim{font-size:11px;color:var(--faint);margin-top:1px}
@@ -152,18 +149,20 @@ textarea{resize:vertical;min-height:64px}
 <button type="button" class="nav-arr nav-arr-r" id="nav-arr-r" aria-label="Show more tabs" onclick="navStep(1)"><span><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m9 5 7 7-7 7"/></svg></span></button>
 </div>
 <div id="v-db" class="view on">
-  <div class="sg" id="dstats"></div>
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:.85rem">
+    <div class="card" style="margin:0"><div class="ct">Collected</div><div id="dcoll" style="font-size:24px;font-weight:700;color:var(--g)">-</div><div style="font-size:11px;color:var(--faint);margin-top:4px">Paid invoices created in the last 90 days</div></div>
     <div class="card" style="margin:0"><div class="ct">Win Rate</div><div id="dwr" style="font-size:24px;font-weight:700;color:var(--g)">-</div><div class="wbar"><div class="wfill" id="dwf" style="width:0%"></div></div><div style="font-size:11px;color:var(--faint);margin-top:4px" id="dwsub">-</div></div>
-    <div class="card" style="margin:0"><div class="ct">Estimates by Status · last 90 days</div><div id="dpipe" style="font-size:12px;color:var(--muted);line-height:1.9"></div></div>
   </div>
-  
+  <div class="owed-card" id="profit-section" style="display:none">
+    <div class="ct">Profit Pipeline · next 4 weeks</div>
+    <div id="profit-list"></div>
+  </div>
   <div class="owed-card" id="followup-section" style="display:none">
     <div class="ct">New Leads Awaiting Contact</div>
     <div id="followup-list"></div>
   </div>
   <div class="owed-card" id="unscheduled-section" style="display:none">
-    <div class="ct">Approved — Not Yet Scheduled</div>
+    <div class="ct">Approved — Not Yet Scheduled<span id="unsched-profit"></span></div>
     <div id="unscheduled-list"></div>
   </div>
   <div class="owed-card" id="expired-section" style="display:none">
@@ -175,10 +174,10 @@ textarea{resize:vertical;min-height:64px}
     <div id="unsent-list"></div>
   </div>
   <div class="owed-card" id="owed-section" style="display:none">
-    <div class="ct">Outstanding Invoices — What You're Owed</div>
+    <div class="ct">Outstanding Invoices — What You're Owed<span id="owed-total"></span></div>
     <div id="owed-list"></div>
   </div>
-<div class="card"><div class="ct">Recent Activity</div><div id="dact"></div></div>
+  <div class="es" id="caughtup" style="display:none;padding:1rem">All caught up. Nothing needs your attention right now.</div>
 </div>
 <div id="v-reports" class="view">
   <div class="sh"><h2>Reports</h2></div>
@@ -1115,24 +1114,74 @@ async function saveSeason(publish){
     ssRender();
   }
 }
+// Profit Pipeline (v78, December 11, 2026; Section 87). What Rick actually keeps from
+// a job is his labor plus the markup on materials; material cost goes straight back
+// out, and tax isn't his. So a job's profit = labor + materials markup - discount,
+// using the same line-item math as calcT() and the printed documents (markup on
+// materials only, v64). Uses the estimate's figures, not logged expenses: this is a
+// forecast of quoted work. A discount bigger than labor + markup shows as negative
+// on purpose, since that's real.
+function estProfit(e){
+  var mt=(e.mats||[]).reduce(function(a,m){var mq=(m.qty===undefined||m.qty===null||m.qty==="")?1:+m.qty;return a+mq*(+(m.unit)||0)},0);
+  var lt=(e.labs||[]).reduce(function(a,l){var lh=(l.hrs===undefined||l.hrs===null||l.hrs==="")?1:+l.hrs;var lr=(l.rate===undefined||l.rate===null||l.rate==="")?(S.rate||100):+l.rate;return a+lh*lr},0);
+  var mka=mt*(+(e.markupPct)||0)/100;
+  return lt+mka-(+(e.discount)||0);
+}
+// Weekly rows cover booked jobs on the calendar (scheduled or in progress) for this
+// week and the next three, weeks running Monday to Sunday. A job whose date has passed
+// but isn't finished counts in this week, so it doesn't drop out of view (it's still
+// work to be done and paid for). One line sits below the weekly total and is NOT in
+// it: sent estimates still within their valid-until date (possible, not booked).
+// Approved-but-unscheduled profit shows in the heading of the existing "Approved — Not
+// Yet Scheduled" list instead, so those jobs aren't shown twice. Drafts, expired sent
+// estimates, and complete/invoiced jobs are left out. All of these are in the
+// always-loaded open set, so nothing depends on "Load older records".
+function renderProfitPipeline(){
+  var WEEKS=4,DAY=86400000;
+  var now=new Date();var wk0=new Date(now.getFullYear(),now.getMonth(),now.getDate());
+  wk0.setDate(wk0.getDate()-((wk0.getDay()+6)%7)); // back to Monday
+  var starts=[];for(var w=0;w<=WEEKS;w++){var d=new Date(wk0);d.setDate(wk0.getDate()+7*w);starts.push(d.getTime());}
+  var rows=[];for(var r=0;r<WEEKS;r++)rows.push({jobs:0,profit:0});
+  ests.forEach(function(e){
+    if(!e.schedDate||!statusIn(e.status,EST_ACTIVE_JOB_STATUSES))return;
+    var ts=e.schedDate<starts[0]?starts[0]:e.schedDate; // overdue unfinished -> this week
+    for(var r=0;r<WEEKS;r++){if(ts>=starts[r]&&ts<starts[r+1]){rows[r].jobs++;rows[r].profit+=estProfit(e);break;}}
+  });
+  var totJobs=0,totProfit=0;rows.forEach(function(x){totJobs+=x.jobs;totProfit+=x.profit;});
+  var sent=ests.filter(function(e){return e.status==="sent"&&estValidUntil(e)>=Date.now()});
+  var sentProfit=sent.reduce(function(a,e){return a+estProfit(e)},0);
+  var md=function(t){return new Date(t).toLocaleDateString(undefined,{month:"short",day:"numeric"})};
+  var jobsLbl=function(n){return n+(n===1?" job":" jobs")};
+  var line=function(label,sub,val,style){return "<div class='owed-row' style='padding-left:8px;"+(style||"")+"'><div style='flex:1'><div class='lin'>"+label+"</div><div class='lim'>"+sub+"</div></div><div style='font-weight:700;color:var(--g)'>"+fmt(val)+"</div></div>"};
+  var html=rows.map(function(x,r){
+    return line((r===0?"This week · ":"")+md(starts[r])+" – "+md(starts[r+1]-DAY),jobsLbl(x.jobs),x.profit);
+  }).join("");
+  html+=line("Total, next 4 weeks",jobsLbl(totJobs)+" booked",totProfit,"border-bottom:2px solid var(--border)");
+  html+=line("Open estimates sent","not in total · "+sent.length+(sent.length===1?" estimate":" estimates")+" awaiting a yes",sentProfit,"opacity:.8");
+  html+="<div style='font-size:11px;color:var(--faint);padding:6px 8px 0'>Profit = labor + materials markup − discount. Material cost and tax not included.</div>";
+  document.getElementById("profit-section").style.display="block";
+  document.getElementById("profit-list").innerHTML=html;
+}
 function renderDB(){
   // Dashboard figures use a fixed window (v49, September 24, 2026). Before this they
   // summed whatever records happened to be loaded, so they jumped after "Load older
   // records" or opening a client's full history, and no label said what period they
   // covered. Now every windowed figure counts only records CREATED in the last 90 days
   // (the same span the app loads by default, so the data is always all there), and
-  // extra older records in memory are ignored. Two figures are deliberately not
-  // windowed, because they describe "right now": Open estimates value (everything
-  // still in play, any age) and Outstanding (every unpaid invoice, any age) — both are
-  // always fully loaded. Collected counts paid invoices created in the window, not
-  // paid in it; an old invoice paid recently shows in Reports, which uses payment date.
+  // extra older records in memory are ignored. Collected counts paid invoices created
+  // in the window, not paid in it; an old invoice paid recently shows in Reports,
+  // which uses payment date.
+  // Dashboard review (v78, December 11, 2026; Section 87): display only, no change to
+  // any status rule, calculation, or saved data. Removed the Open estimates value,
+  // Outstanding and Estimates-count tiles, the Estimates by Status card, and Recent
+  // Activity (each repeated something shown elsewhere). The Outstanding total now sits
+  // in the Outstanding Invoices heading (it's every unpaid invoice, any age, as
+  // before). Each to-do list shows only when it has something in it; when all five are
+  // empty, one "All caught up" line shows instead.
   var dashCutoff=loadCutoff();
   var winEsts=ests.filter(function(e){return e.created>=dashCutoff});
-  var openVal=ests.filter(function(e){return statusIn(e.status,EST_OPEN_STATUSES)}).reduce(function(a,e){return a+e.total},0);
   var coll=invs.filter(function(i){return i.paid&&i.created>=dashCutoff}).reduce(function(a,i){return a+i.total},0);
-  var outst=invs.filter(function(i){return!i.paid}).reduce(function(a,i){return a+i.total},0);
-  var tile=function(v,label,sub){return"<div class=\"sc\"><div class=\"sv\">"+v+"</div><div class=\"sl\">"+label+"<br><span style=\"font-weight:400;opacity:.75\">"+sub+"</span></div></div>"};
-  document.getElementById("dstats").innerHTML=tile(fmt(openVal),"Open estimates value","in play now, any age")+tile(fmt(coll),"Collected","invoiced last 90 days")+tile(fmt(outst),"Outstanding","all unpaid")+tile(winEsts.length,"Estimates","last 90 days");
+  document.getElementById("dcoll").textContent=fmt(coll);
   var wonStatuses=EST_WON_STATUSES;
   var appr=winEsts.filter(function(e){return wonStatuses.indexOf(e.status)!==-1}).length;
   var decl=winEsts.filter(function(e){return e.status==="declined"}).length;
@@ -1143,14 +1192,16 @@ function renderDB(){
   // "undecided" (draft/sent) rather than the old "open": "open" means something wider
   // everywhere else in the app (not invoiced or declined).
   document.getElementById("dwsub").textContent=decided>0?("Last 90 days: "+appr+" won · "+decl+" lost · "+pend+" undecided"):winEsts.length>0?"No decided estimates in the last 90 days":ests.length>0?"No estimates in the last 90 days":"Create your first estimate";
-  var st={};winEsts.forEach(function(e){st[e.status]=(st[e.status]||0)+1});
-  document.getElementById("dpipe").innerHTML=Object.keys(st).map(function(k){return"<span class=\"badge "+k+"\">"+k+"</span> <strong>"+st[k]+"</strong>"}).join("<br>");
+
+  renderProfitPipeline();
 
   // Same definition as the Leads tab's "Awaiting your action" section — a lead only
   // shows here if it genuinely needs Rick's attention (see leadNeedsAction), not just
   // because its status happens to say "new". Keeps the two views from disagreeing.
   var newLeads=leads.filter(leadNeedsAction).sort(function(a,b){return a.created-b.created});
   var followSec=document.getElementById("followup-section");
+  // Always shown, even when empty (Rick's choice, v78): new leads are the one list he
+  // wants to see every time. The other to-do lists hide when empty.
   followSec.style.display="block";
   document.getElementById("followup-list").innerHTML=newLeads.length?newLeads.map(function(l){
     var age=ageLabel(l.created);
@@ -1162,7 +1213,11 @@ function renderDB(){
   // Approved estimates not yet scheduled
   var unscheduled=ests.filter(function(e){return e.status==="approved"&&!e.schedDate}).sort(function(a,b){return a.created-b.created});
   var unschedSec=document.getElementById("unscheduled-section");
-  unschedSec.style.display="block";
+  unschedSec.style.display=unscheduled.length?"block":"none";
+  // Profit for these jobs sits in this heading rather than on the Profit Pipeline card
+  // (v78), so the same jobs aren't shown in two places.
+  var unschedProfit=unscheduled.reduce(function(a,e){return a+estProfit(e)},0);
+  document.getElementById("unsched-profit").textContent=unscheduled.length?" · "+fmt(unschedProfit)+" profit":"";
   document.getElementById("unscheduled-list").innerHTML=unscheduled.length?unscheduled.map(function(e){
     var age=ageLabel(e.created);
     var border=ageBorder(e.created);
@@ -1177,7 +1232,7 @@ function renderDB(){
   // validity days in Settings, the same S.valid||30 rule the printed estimate uses.
   // Nothing is declined automatically. Sent estimates are always loaded (open set).
   var expired=ests.filter(function(e){return e.status==="sent"&&estValidUntil(e)<Date.now()}).sort(function(a,b){return estValidUntil(a)-estValidUntil(b)});
-  document.getElementById("expired-section").style.display="block";
+  document.getElementById("expired-section").style.display=expired.length?"block":"none";
   document.getElementById("expired-list").innerHTML=expired.length?expired.map(function(e){
     var vu=estValidUntil(e);
     return "<div class='owed-row' style='border-left:3px solid #dc3545;padding-left:8px'><div style='flex:1'><div class='lin'>"+esc(e.customer||"")+" <span style='font-size:10px;font-weight:600;color:var(--muted)'>expired "+new Date(vu).toLocaleDateString(undefined,{month:"short",day:"numeric"})+"</span></div><div class='lim'>"+esc(e.estNum||"")+" · "+fmt(e.total)+"</div></div><div style='display:flex;gap:6px;align-items:center'><button class='bs2' style='padding:4px 9px;font-size:11px' onclick='openEF(\""+e.id+"\")'>Open</button><button class='bs2' style='padding:4px 9px;font-size:11px;color:#b02a37' onclick='declineExpiredEst(\""+e.id+"\")'>Declined</button></div></div>";
@@ -1189,7 +1244,7 @@ function renderDB(){
   // Invoices" below. Invoices with no email address are left out, since there's
   // nothing to send them to. Paid invoices load for the usual 90-day window.
   var unsent=invs.filter(function(i){return i.paid&&!i.emailedAt&&i.email}).sort(function(a,b){return(a.paidAt||a.created)-(b.paidAt||b.created)});
-  document.getElementById("unsent-section").style.display="block";
+  document.getElementById("unsent-section").style.display=unsent.length?"block":"none";
   document.getElementById("unsent-list").innerHTML=unsent.length?unsent.map(function(i){
     var when=i.paidAt||i.created;
     return "<div class='owed-row' style='"+ageBorder(when)+";padding-left:8px'><div style='flex:1'><div class='lin'>"+esc(i.customer||"")+" <span style='font-size:10px;font-weight:600;color:var(--muted)'>paid "+ageLabel(when)+"</span></div><div class='lim'>"+esc(i.invNum||"")+" \u00b7 "+fmt(i.total)+"</div></div><div style='display:flex;gap:6px;align-items:center'><button class='bs2' style='padding:4px 9px;font-size:11px' onclick='emailInvFromDash(\""+i.id+"\")'>Email</button></div></div>";
@@ -1198,7 +1253,11 @@ function renderDB(){
   // Outstanding invoices detail
   var unpaid=invs.filter(function(i){return!i.paid}).sort(function(a,b){return a.dueDate-b.dueDate});
   var owedSec=document.getElementById("owed-section");
-  owedSec.style.display="block";
+  owedSec.style.display=unpaid.length?"block":"none";
+  // Same figure the old Outstanding tile showed: every unpaid invoice's total.
+  var outst=unpaid.reduce(function(a,i){return a+i.total},0);
+  document.getElementById("owed-total").textContent=unpaid.length?" · "+fmt(outst):"";
+  document.getElementById("caughtup").style.display=(newLeads.length||unscheduled.length||expired.length||unsent.length||unpaid.length)?"none":"block";
   var now=Date.now();
   document.getElementById("owed-list").innerHTML=unpaid.length?unpaid.map(function(i){
     var due=new Date(i.dueDate);var daysLeft=Math.round((i.dueDate-now)/(86400000));
@@ -1212,8 +1271,6 @@ function renderDB(){
     var sendBit=i.emailedAt?"<span class='lim' style='color:#155724'>\u2709\ufe0f sent</span>":(i.email?"<button class='bs2' style='padding:4px 9px;font-size:11px' onclick='emailInvFromDash(\""+i.id+"\")'>Email</button>":"");
     return"<div class='owed-row'><div style='flex:1'><div class='lin'>"+esc(i.customer||"")+"</div><div class='lim'>"+esc(i.invNum||"")+" \u00b7 "+dueStr+" "+overTag+"</div></div><div style='display:flex;gap:6px;align-items:center'><span class='lia'>"+fmt(i.balance||i.total)+"</span>"+sendBit+"<button class='bs2' style='padding:4px 9px;font-size:11px' onclick='markPaid(\""+i.id+"\")'>Mark Paid</button></div></div>";
   }).join(""):"<div class='es' style='padding:1rem'>Nothing outstanding.</div>";
-  var recent=[].concat(ests.map(function(e){return{date:e.created,text:esc(e.estNum||"")+" - "+esc(e.customer||""),sub:fmt(e.total),status:e.status}}),invs.map(function(i){return{date:i.created,text:esc(i.invNum||"")+" - "+esc(i.customer||""),sub:fmt(i.total),status:i.paid?"paid":"unpaid"}})).sort(function(a,b){return b.date-a.date}).slice(0,8);
-  document.getElementById("dact").innerHTML=recent.length?recent.map(function(r){return"<div class=\"li\"><div><div class=\"lin\">"+r.text+"</div><div class=\"lim\">"+r.sub+" · "+new Date(r.date).toLocaleDateString()+"</div></div><span class=\"badge "+r.status+"\">"+r.status+"</span></div>"}).join(""):"<div class=\"es\">No activity yet</div>";
 }
 function monthLabel(key){var p=key.split("-");var d=new Date(+p[0],+p[1]-1,1);return d.toLocaleDateString([],{month:"short",year:"numeric"});}
 function rptPeriodChanged(){
@@ -1984,7 +2041,8 @@ async function updateLeadStatus(id,stat,silent){
 // Pipeline status dropdown (v72, December 6, 2026). The Dashboard, Win Rate, Reports and
 // the estimate-followup email all read ESTIMATE status, never lead status, so marking a
 // lead lost here used to leave its estimate at "sent": still counted as undecided, still
-// in Open estimates value, and still eligible for a follow-up email. Now:
+// in Open estimates value (a Dashboard tile until v78), and still eligible for a
+// follow-up email. Now:
 //  - Lost, with estimates still at draft or sent: one confirm, then the lead is marked
 //    lost AND those estimates are declined (drafts too; a lost lead is a lost deal).
 //    Cancel changes nothing. There is deliberately no "lost but leave the estimate open"
