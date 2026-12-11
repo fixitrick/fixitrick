@@ -150,7 +150,7 @@ textarea{resize:vertical;min-height:64px}
 </div>
 <div id="v-db" class="view on">
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:.85rem">
-    <div class="card" style="margin:0"><div class="ct">Collected</div><div id="dcoll" style="font-size:24px;font-weight:700;color:var(--g)">-</div><div style="font-size:11px;color:var(--faint);margin-top:4px">Paid invoices created in the last 90 days</div></div>
+    <div class="card" style="margin:0"><div class="ct">Profit Collected</div><div id="dcoll" style="font-size:24px;font-weight:700;color:var(--g)">-</div><div style="font-size:11px;color:var(--faint);margin-top:4px">Labor + markup, paid invoices created in the last 90 days</div></div>
     <div class="card" style="margin:0"><div class="ct">Win Rate</div><div id="dwr" style="font-size:24px;font-weight:700;color:var(--g)">-</div><div class="wbar"><div class="wfill" id="dwf" style="width:0%"></div></div><div style="font-size:11px;color:var(--faint);margin-top:4px" id="dwsub">-</div></div>
   </div>
   <div class="owed-card" id="profit-section" style="display:none">
@@ -1127,6 +1127,17 @@ function estProfit(e){
   var mka=mt*(+(e.markupPct)||0)/100;
   return lt+mka-(+(e.discount)||0);
 }
+// Profit on an invoice, for Profit Collected (v78). Invoices don't store markup %,
+// tax % or discount, so these come from the invoice's linked estimate, applied to the
+// invoice's own line items (what was actually billed). If that estimate isn't loaded
+// or there isn't one, profit = invoice total - material cost, which equals labor +
+// markup - discount whenever no tax was charged.
+function invProfit(i){
+  var e=null;if(i.estId){for(var k=0;k<ests.length;k++){if(ests[k].id===i.estId){e=ests[k];break}}}
+  if(e)return estProfit({mats:i.mats,labs:i.labs,markupPct:e.markupPct,discount:e.discount});
+  var mt=(i.mats||[]).reduce(function(a,m){var mq=(m.qty===undefined||m.qty===null||m.qty==="")?1:+m.qty;return a+mq*(+(m.unit)||0)},0);
+  return(+(i.total)||0)-mt;
+}
 // Weekly rows cover booked jobs on the calendar (scheduled or in progress) for this
 // week and the next three, weeks running Monday to Sunday. A job whose date has passed
 // but isn't finished counts in this week, so it doesn't drop out of view (it's still
@@ -1180,7 +1191,9 @@ function renderDB(){
   // empty, one "All caught up" line shows instead.
   var dashCutoff=loadCutoff();
   var winEsts=ests.filter(function(e){return e.created>=dashCutoff});
-  var coll=invs.filter(function(i){return i.paid&&i.created>=dashCutoff}).reduce(function(a,i){return a+i.total},0);
+  // Profit Collected (v78): labor + markup - discount on these invoices, not their full
+  // totals. Same invoices as before (paid, created in the window).
+  var coll=invs.filter(function(i){return i.paid&&i.created>=dashCutoff}).reduce(function(a,i){return a+invProfit(i)},0);
   document.getElementById("dcoll").textContent=fmt(coll);
   var wonStatuses=EST_WON_STATUSES;
   var appr=winEsts.filter(function(e){return wonStatuses.indexOf(e.status)!==-1}).length;
