@@ -1625,6 +1625,27 @@ function renderGuide(g){
   if(g.est_time)html+='<div style="font-size:11px;color:var(--faint);text-align:center">Est. time: '+esc(g.est_time)+'</div>';
   document.getElementById("howto-guide-content").innerHTML=html||'<div class="es">No guide content returned</div>';
 }
+// The Claude model behind all four AI features (v80, December 21, 2026; Section 89).
+// To change models, change this one line, then test AI Estimate, Upsells, How-To and
+// Photo Q&A. This model always thinks before it answers and that counts toward
+// max_tokens, so the limits are set well above the length of a normal answer.
+var AI_MODEL="claude-sonnet-5-6";
+// The answer text from an AI response, skipping any thinking blocks. Throws a readable
+// message if the answer was cut off, declined, or empty.
+function aiText(d,cutMsg){
+  if(d.stop_reason==="max_tokens")throw new Error(cutMsg);
+  if(d.stop_reason==="refusal")throw new Error("The AI declined this one \u2014 try rewording it");
+  var t=(d.content||[]).filter(function(c){return c.type==="text"}).map(function(c){return c.text}).join("").trim();
+  if(!t)throw new Error("The AI sent back an empty answer \u2014 try again");
+  return t;
+}
+// Same, for features that ask for JSON: ignores code fences or any words around it.
+function aiJSON(d,cutMsg){
+  var t=aiText(d,cutMsg),a=t.search(/[\[{]/),b=Math.max(t.lastIndexOf("}"),t.lastIndexOf("]"));
+  if(a<0||b<a)throw new Error("The AI's answer couldn't be read \u2014 try again");
+  try{return JSON.parse(t.slice(a,b+1));}
+  catch(e){console.error(e);throw new Error("The AI's answer couldn't be read \u2014 try again");}
+}
 async function getGuide(){
   var jt=document.getElementById("howto-jobtype").value.trim();
   if(!jt){toast("Enter a job type first");return}
@@ -1636,12 +1657,10 @@ async function getGuide(){
     var cached=await cr.json();
     if(cached&&cached.length){renderGuide(cached[0]);return}
     document.getElementById("howto-guide-content").innerHTML='<div class="es">Generating guide...</div>';
-    var r=await fetch(SURL+"/functions/v1/ai-proxy",{method:"POST",headers:{"Content-Type":"application/json","apikey":SKEY,"Authorization":"Bearer "+ATOKEN},body:JSON.stringify({model:"claude-sonnet-4-6",max_tokens:1500,messages:[{role:"user",content:"You are an experienced home repair pro. Give a practical how-to guide for this job: \""+jt+"\". Return ONLY valid JSON, no markdown fences:\n{\"tools\":[\"item\"],\"materials\":[\"item\"],\"steps\":[\"step\"],\"safety_notes\":[\"note\"],\"est_time\":\"e.g. 1-2 hours\"}\n\nBe specific and concise. 5-10 steps typical."}]})});
+    var r=await fetch(SURL+"/functions/v1/ai-proxy",{method:"POST",headers:{"Content-Type":"application/json","apikey":SKEY,"Authorization":"Bearer "+ATOKEN},body:JSON.stringify({model:AI_MODEL,max_tokens:6000,output_config:{effort:"low"},messages:[{role:"user",content:"You are an experienced home repair pro. Give a practical how-to guide for this job: \""+jt+"\". Return ONLY valid JSON, no markdown fences:\n{\"tools\":[\"item\"],\"materials\":[\"item\"],\"steps\":[\"step\"],\"safety_notes\":[\"note\"],\"est_time\":\"e.g. 1-2 hours\"}\n\nBe specific and concise. 5-10 steps typical."}]})});
     var d=await r.json();
     if(!r.ok||!d.content){throw new Error("AI proxy error ("+r.status+"): "+(d.error&&(d.error.message||d.error)||d.message||JSON.stringify(d)).toString().slice(0,300))}
-    if(d.stop_reason==="max_tokens")throw new Error("Response was cut off \u2014 try a more specific job type");
-    var raw=d.content.filter(function(c){return c.type==="text"}).map(function(c){return c.text}).join("").replace(/```json|```/g,"").trim();
-    var g=JSON.parse(raw);
+    var g=aiJSON(d,"Response was cut off \u2014 try a more specific job type");
     renderGuide(g);
     await sbUp("fir_job_guides",{job_type:jtKey,tools:g.tools||[],materials:g.materials||[],steps:g.steps||[],safety_notes:g.safety_notes||[],est_time:g.est_time||""});
   }catch(e){
@@ -1682,11 +1701,10 @@ async function askAboutPhoto(){
   howtoConvoDisplay.push({q:q,a:null});
   renderHowtoConvo(true);
   try{
-    var r=await fetch(SURL+"/functions/v1/ai-proxy",{method:"POST",headers:{"Content-Type":"application/json","apikey":SKEY,"Authorization":"Bearer "+ATOKEN},body:JSON.stringify({model:"claude-sonnet-4-6",max_tokens:800,messages:howtoConvo})});
+    var r=await fetch(SURL+"/functions/v1/ai-proxy",{method:"POST",headers:{"Content-Type":"application/json","apikey":SKEY,"Authorization":"Bearer "+ATOKEN},body:JSON.stringify({model:AI_MODEL,max_tokens:4000,output_config:{effort:"low"},messages:howtoConvo})});
     var d=await r.json();
     if(!r.ok||!d.content){throw new Error("AI proxy error ("+r.status+"): "+(d.error&&(d.error.message||d.error)||d.message||JSON.stringify(d)).toString().slice(0,300))}
-    if(d.stop_reason==="max_tokens")throw new Error("Response was cut off");
-    var answer=d.content.filter(function(c){return c.type==="text"}).map(function(c){return c.text}).join("");
+    var answer=aiText(d,"Response was cut off");
     howtoConvo.push({role:"assistant",content:answer});
     howtoConvoDisplay[howtoConvoDisplay.length-1].a=answer;
     renderHowtoConvo(false);
@@ -2895,8 +2913,8 @@ async function emailInv(id){
     else{toast("Send failed \u2014 try again");}
   }catch(err){console.error(err);toast("Send failed \u2014 try again");}
 }
-async function runAI(){var desc=document.getElementById("fjd").value,cat=document.getElementById("fjc").value;if(!desc.trim()){toast("Describe the job first");return}document.getElementById("aistat").textContent="Estimating...";try{var r=await fetch(SURL+"/functions/v1/ai-proxy",{method:"POST",headers:{"Content-Type":"application/json","apikey":SKEY,"Authorization":"Bearer "+ATOKEN},body:JSON.stringify({model:"claude-sonnet-4-6",max_tokens:2000,messages:[{role:"user",content:photos.map(function(p){return{type:"image",source:{type:"url",url:p.url}}}).concat([{type:"text",text:"You are an experienced home repair estimator in Columbus, Ohio. Job: \""+( cat?cat+": ":"")+desc+"\". "+(photos.length?"Photos of the job are attached above — use them to inform materials and scope.":"")+"\n\nEstimate using current Columbus OH retail prices (Home Depot/Menards). Every material MUST have a realistic non-zero unit price.\n\nReturn ONLY valid JSON:\n{\"materials\":[{\"name\":\"specific item name with size/type\",\"qty\":1,\"unit\":12.99}],\"labor\":[{\"name\":\"task\",\"hrs\":1.5,\"rate\":"+S.rate+"}]}\n\nCritical rules: unit price must be > 0 for every material. Use real current prices. Labor rate $"+S.rate+"/hr."}])}]})});var d=await r.json();if(!r.ok||!d||!d.content){throw new Error((d&&d.error&&(d.error.message||d.error))||(d&&d.message)||("AI request failed (status "+r.status+")"))}if(d.stop_reason==="max_tokens"){throw new Error("Response was cut off before it finished — try a shorter job description or fewer photos")}var raw=d.content.filter(function(c){return c.type==="text"}).map(function(c){return c.text}).join("").replace(/```json|```/g,"").trim();var j=JSON.parse(raw);if(j.materials){mats=j.materials.map(function(m){return{id:uid(),name:m.name,qty:m.qty||1,unit:+(m.unit)||0}});renderMats()}if(j.labor){labs=j.labor.map(function(l){return{id:uid(),name:l.name,hrs:+(l.hrs)||1,rate:+(l.rate)||S.rate}});renderLabs()}setTimeout(function(){calcT();},100);document.getElementById("aistat").textContent="";toast("AI estimate ready!")}catch(e){document.getElementById("aistat").textContent="Error: "+e.message;console.error(e)}}
-async function runUpsells(){var desc=document.getElementById("fjd").value;if(!desc.trim()){toast("Describe the job first");return}document.getElementById("aistat").textContent="Finding upsells...";try{var r=await fetch(SURL+"/functions/v1/ai-proxy",{method:"POST",headers:{"Content-Type":"application/json","apikey":SKEY,"Authorization":"Bearer "+ATOKEN},body:JSON.stringify({model:"claude-sonnet-4-6",max_tokens:1000,messages:[{role:"user",content:"Job: \""+desc+"\". Suggest 3-4 upsell add-ons. ONLY JSON: [{title,desc,price}]"}]})});var d=await r.json();if(!r.ok||!d||!d.content){throw new Error((d&&d.error&&(d.error.message||d.error))||(d&&d.message)||("AI request failed (status "+r.status+")"))}if(d.stop_reason==="max_tokens"){throw new Error("Response was cut off before it finished — try a shorter job description")}var raw=d.content.filter(function(c){return c.type==="text"}).map(function(c){return c.text}).join("").replace(/```json|```/g,"").trim();var items=JSON.parse(raw);document.getElementById("ulist").innerHTML=items.map(function(u){return"<div style=margin-bottom:8px><strong style=font-size:12px;color:#2d6a32>"+esc(u.title)+"</strong> <span style=color:var(--au);font-size:11px;font-weight:700>"+esc(u.price)+"</span><div style=font-size:11px;color:#555;margin-top:2px>"+esc(u.desc)+"</div></div>"}).join("");document.getElementById("ubox").style.display="block";document.getElementById("aistat").textContent=""}catch(e){document.getElementById("aistat").textContent="Error: "+e.message;console.error(e)}}
+async function runAI(){var desc=document.getElementById("fjd").value,cat=document.getElementById("fjc").value;if(!desc.trim()){toast("Describe the job first");return}document.getElementById("aistat").textContent="Estimating...";try{var r=await fetch(SURL+"/functions/v1/ai-proxy",{method:"POST",headers:{"Content-Type":"application/json","apikey":SKEY,"Authorization":"Bearer "+ATOKEN},body:JSON.stringify({model:AI_MODEL,max_tokens:8000,output_config:{effort:"low"},messages:[{role:"user",content:photos.map(function(p){return{type:"image",source:{type:"url",url:p.url}}}).concat([{type:"text",text:"You are an experienced home repair estimator in Columbus, Ohio. Job: \""+( cat?cat+": ":"")+desc+"\". "+(photos.length?"Photos of the job are attached above — use them to inform materials and scope.":"")+"\n\nEstimate using current Columbus OH retail prices (Home Depot/Menards). Every material MUST have a realistic non-zero unit price.\n\nReturn ONLY valid JSON:\n{\"materials\":[{\"name\":\"specific item name with size/type\",\"qty\":1,\"unit\":12.99}],\"labor\":[{\"name\":\"task\",\"hrs\":1.5,\"rate\":"+S.rate+"}]}\n\nCritical rules: unit price must be > 0 for every material. Use real current prices. Labor rate $"+S.rate+"/hr."}])}]})});var d=await r.json();if(!r.ok||!d||!d.content){throw new Error((d&&d.error&&(d.error.message||d.error))||(d&&d.message)||("AI request failed (status "+r.status+")"))}var j=aiJSON(d,"Response was cut off before it finished — try a shorter job description or fewer photos");if(j.materials){mats=j.materials.map(function(m){return{id:uid(),name:m.name,qty:m.qty||1,unit:+(m.unit)||0}});renderMats()}if(j.labor){labs=j.labor.map(function(l){return{id:uid(),name:l.name,hrs:+(l.hrs)||1,rate:+(l.rate)||S.rate}});renderLabs()}setTimeout(function(){calcT();},100);document.getElementById("aistat").textContent="";toast("AI estimate ready!")}catch(e){document.getElementById("aistat").textContent="Error: "+e.message;console.error(e)}}
+async function runUpsells(){var desc=document.getElementById("fjd").value;if(!desc.trim()){toast("Describe the job first");return}document.getElementById("aistat").textContent="Finding upsells...";try{var r=await fetch(SURL+"/functions/v1/ai-proxy",{method:"POST",headers:{"Content-Type":"application/json","apikey":SKEY,"Authorization":"Bearer "+ATOKEN},body:JSON.stringify({model:AI_MODEL,max_tokens:4000,output_config:{effort:"low"},messages:[{role:"user",content:"Job: \""+desc+"\". Suggest 3-4 upsell add-ons. ONLY JSON: [{title,desc,price}]"}]})});var d=await r.json();if(!r.ok||!d||!d.content){throw new Error((d&&d.error&&(d.error.message||d.error))||(d&&d.message)||("AI request failed (status "+r.status+")"))}var items=aiJSON(d,"Response was cut off before it finished — try a shorter job description");document.getElementById("ulist").innerHTML=items.map(function(u){return"<div style=margin-bottom:8px><strong style=font-size:12px;color:#2d6a32>"+esc(u.title)+"</strong> <span style=color:var(--au);font-size:11px;font-weight:700>"+esc(u.price)+"</span><div style=font-size:11px;color:#555;margin-top:2px>"+esc(u.desc)+"</div></div>"}).join("");document.getElementById("ubox").style.display="block";document.getElementById("aistat").textContent=""}catch(e){document.getElementById("aistat").textContent="Error: "+e.message;console.error(e)}}
 tryResumeSession();
 
 // ── SCHEDULE PICKER ──────────────────────────────────────────────────────────
