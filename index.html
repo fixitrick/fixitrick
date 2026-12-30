@@ -1821,11 +1821,18 @@ function askChoice(title,text,options,noLabel){
     document.getElementById("linklead-no").onclick=function(){done(null);};
   });
 }
+// The lead's job, so a customer's separate lines can be told apart in the list (v84).
+function leadJobText(l,n){
+  var d=l.jobDesc||"";
+  if(!d){for(var i=0;i<ests.length;i++){if(ests[i].leadId===l.id&&ests[i].status!=="declined"){d=ests[i].desc||"";break}}}
+  d=d.replace(/\s+/g," ").trim();
+  return d?(d.length>n?d.slice(0,n)+"...":d)+" \u00b7 ":"";
+}
 function askLinkLead(matches){
   return askChoice(
     matches.length===1?"This customer is already in your Pipeline":"This customer matches "+matches.length+" leads",
     "Linking this estimate to the lead keeps the Pipeline up to date and marks the lead won when you invoice \u2014 the same as starting it with \u2192 Estimate.",
-    matches.map(function(l){var g=GROUP_INFO[leadWorkflowGroup(l)];return{value:l,label:"Link to "+(l.name||"this lead"),sub:"Pipeline: "+((g&&g.label)||"")+" \u00b7 added "+new Date(l.created).toLocaleDateString()};}));
+    matches.map(function(l){var g=GROUP_INFO[leadWorkflowGroup(l)];return{value:l,label:"Link to "+(l.name||"this lead"),sub:leadJobText(l,60)+"Pipeline: "+((g&&g.label)||"")+" \u00b7 added "+new Date(l.created).toLocaleDateString()};}));
 }
 function askLinkClient(matches){
   return askChoice(
