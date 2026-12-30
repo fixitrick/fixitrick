@@ -1542,7 +1542,7 @@ async function saveSettings(){
   persistLocal();
   toast(ok?"Settings saved and synced!":"Saved locally — will sync when back online");
 }
-function openEF(id){mats=[];labs=[];photos=[];pendingPhotoDeletes=[];document.getElementById("ubox").style.display="none";document.getElementById("aistat").textContent="";document.getElementById("apiwarn").style.display="none";if(!id){document.getElementById("eftitle").textContent="New Estimate";["fcn","fcp","fce","fca","fjd","fnotes"].forEach(function(x){document.getElementById(x).value=""});document.getElementById("fjc").value="";document.getElementById("fmk").value=S.markup;document.getElementById("ftx").value=S.tax;document.getElementById("fdc").value=0;document.getElementById("fdep").value=0;document.getElementById("feid").value="";document.getElementById("fstat").value="draft";document.getElementById("festnum").value="";document.getElementById("fleadid").value="";var sd=document.getElementById("sched-display");if(sd){sd.style.display="none";sd.textContent="";}var ed=document.getElementById("email-display");if(ed){ed.style.display="none";ed.textContent="";}document.getElementById("btn-email").style.display="";addML();addLL();renderPhotos();["btn-sent","btn-appr","btn-decl","btn-inv"].forEach(function(b){document.getElementById(b).style.display="none"})}else{var e=null;for(var i=0;i<ests.length;i++){if(ests[i].id===id){e=ests[i];break}}if(!e)return;document.getElementById("eftitle").textContent=e.estNum||"Edit";document.getElementById("fcn").value=e.customer||"";document.getElementById("fcp").value=e.phone||"";document.getElementById("fce").value=e.email||"";document.getElementById("fca").value=e.address||"";document.getElementById("fjd").value=e.desc||"";document.getElementById("fjc").value=e.cat||"";document.getElementById("fmk").value=(e.markupPct!==undefined&&e.markupPct!==null)?e.markupPct:S.markup;document.getElementById("ftx").value=e.taxPct||0;document.getElementById("fdc").value=e.discount||0;document.getElementById("fdep").value=e.deposit||0;document.getElementById("fnotes").value=e.notes||"";document.getElementById("feid").value=e.id;document.getElementById("fstat").value=e.status;document.getElementById("festnum").value=e.estNum||"";document.getElementById("fleadid").value=e.leadId||"";
+function openEF(id){separateFrom=null;mats=[];labs=[];photos=[];pendingPhotoDeletes=[];document.getElementById("ubox").style.display="none";document.getElementById("aistat").textContent="";document.getElementById("apiwarn").style.display="none";if(!id){document.getElementById("eftitle").textContent="New Estimate";["fcn","fcp","fce","fca","fjd","fnotes"].forEach(function(x){document.getElementById(x).value=""});document.getElementById("fjc").value="";document.getElementById("fmk").value=S.markup;document.getElementById("ftx").value=S.tax;document.getElementById("fdc").value=0;document.getElementById("fdep").value=0;document.getElementById("feid").value="";document.getElementById("fstat").value="draft";document.getElementById("festnum").value="";document.getElementById("fleadid").value="";var sd=document.getElementById("sched-display");if(sd){sd.style.display="none";sd.textContent="";}var ed=document.getElementById("email-display");if(ed){ed.style.display="none";ed.textContent="";}document.getElementById("btn-email").style.display="";addML();addLL();renderPhotos();["btn-sent","btn-appr","btn-decl","btn-inv"].forEach(function(b){document.getElementById(b).style.display="none"})}else{var e=null;for(var i=0;i<ests.length;i++){if(ests[i].id===id){e=ests[i];break}}if(!e)return;document.getElementById("eftitle").textContent=e.estNum||"Edit";document.getElementById("fcn").value=e.customer||"";document.getElementById("fcp").value=e.phone||"";document.getElementById("fce").value=e.email||"";document.getElementById("fca").value=e.address||"";document.getElementById("fjd").value=e.desc||"";document.getElementById("fjc").value=e.cat||"";document.getElementById("fmk").value=(e.markupPct!==undefined&&e.markupPct!==null)?e.markupPct:S.markup;document.getElementById("ftx").value=e.taxPct||0;document.getElementById("fdc").value=e.discount||0;document.getElementById("fdep").value=e.deposit||0;document.getElementById("fnotes").value=e.notes||"";document.getElementById("feid").value=e.id;document.getElementById("fstat").value=e.status;document.getElementById("festnum").value=e.estNum||"";document.getElementById("fleadid").value=e.leadId||"";
   // Self-heal: an existing estimate can end up with no number at all if a photo was attached
   // before it was ever saved (see handlePhoto()/ensureEstNum()) — opening it again is the one
   // moment we're guaranteed to have its real record in hand, so fix it right here rather than
@@ -1800,7 +1800,7 @@ function rememberLinkDeclined(estId,leadIds){
 }
 // Generic "pick one of these, or keep separate" dialog used by the + New safety checks.
 // Resolves the chosen option, or null for "Keep separate" / tap outside / Escape.
-function askChoice(title,text,options){
+function askChoice(title,text,options,noLabel){
   return new Promise(function(resolve){
     var old=document.getElementById("linklead-ov");if(old)old.remove();
     var ov=document.createElement("div");ov.id="linklead-ov";
@@ -1811,7 +1811,7 @@ function askChoice(title,text,options){
     ov.innerHTML='<div class="card" role="dialog" aria-modal="true" aria-labelledby="linklead-t" style="max-width:400px;width:100%;margin:0">'+
       '<div class="ct" id="linklead-t" style="margin-bottom:6px">'+esc(title)+'</div>'+
       '<div style="font-size:13px;color:var(--text);margin-bottom:12px">'+esc(text)+'</div>'+
-      btns+'<div style="text-align:right"><button class="bs2" id="linklead-no">Keep separate</button></div></div>';
+      btns+'<div style="text-align:right"><button class="bs2" id="linklead-no">'+esc(noLabel||"Keep separate")+'</button></div></div>';
     var done=function(v){document.removeEventListener("keydown",onKey);ov.remove();resolve(v);};
     var onKey=function(ev){if(ev.key==="Escape")done(null);};
     ov.addEventListener("click",function(ev){if(ev.target===ov)done(null);});
@@ -1838,10 +1838,26 @@ async function saveEst(){
   var idx=-1;for(var i=0;i<ests.length;i++){if(ests[i].id===d.id){idx=i;break}}
   var isNewEst=idx===-1;
   var justLinked=false,startedForClient=null;
-  var linkMatches=findLinkableLeads(d);
-  if(linkMatches.length){
+  // Separate job for a customer who already has one (v83): give it its own Pipeline line.
+  async function linkToNewLine(from){
+    var firstEst=ests.filter(function(x){return x.leadId===from.id&&statusIn(x.status,EST_OPEN_STATUSES)});
+    var sl=await createSiblingLead(from,d.desc,d.status==="sent"?"quoted":"contacted");
+    if(firstEst.length===1)await labelLeadByEst(from,firstEst[0]);
+    d.leadId=sl.id;justLinked=true;
+    var fs=document.getElementById("fleadid");if(fs)fs.value=sl.id;
+  }
+  var sepLead=null;
+  if(separateFrom&&!d.leadId){for(var sx=0;sx<leads.length;sx++){if(leads[sx].id===separateFrom){sepLead=leads[sx];break}}}
+  separateFrom=null;
+  var linkMatches=sepLead?[]:findLinkableLeads(d);
+  if(sepLead){await linkToNewLine(sepLead);}
+  else if(linkMatches.length){
     var chosen=await askLinkLead(linkMatches);
-    if(chosen){
+    var has=null;if(chosen){for(var hx=0;hx<ests.length;hx++){if(ests[hx].leadId===chosen.id&&ests[hx].id!==d.id&&ests[hx].status!=="declined"){has=ests[hx];break}}}
+    var kind=has?await askSecondEstimate(chosen,has,false):"option";
+    if(chosen&&!kind){toast("Not saved yet \u2014 tap Save when you're ready");return;}
+    if(chosen&&kind==="separate"){await linkToNewLine(chosen);}
+    else if(chosen){
       d.leadId=chosen.id;justLinked=true;
       var fl=document.getElementById("fleadid");if(fl)fl.value=chosen.id;// later saves keep the link
     }else{
@@ -1893,6 +1909,22 @@ async function saveEst(){
 async function markStat(stat){
   var id=document.getElementById("feid").value;
   if(!id){toast("Save first");return}
+  if(separateFrom)await saveEst();// a photo gives a new estimate an id before its first save; make its Pipeline line first (v83)
+  // Approving one of several (v83): ask, instead of assuming the rest were options and
+  // declining them. Asked before anything is saved, so Cancel changes nothing.
+  var sibs=[],separateJobs=false,apLead=document.getElementById("fleadid").value;
+  if(stat==="approved"&&apLead){
+    sibs=undecidedEstsFor(apLead).filter(function(x){return x.id!==id});
+    if(sibs.length){
+      var many=sibs.length>1,pick=await askChoice("This customer has "+(many?sibs.length+" other open estimates":"another open estimate"),sibs.map(function(x){return(x.estNum||"Estimate")+(x.desc?": "+x.desc.replace(/\s+/g," ").trim().slice(0,45):"")}).join(" \u00b7 "),[
+        {value:"separate",label:many?"They're separate jobs":"It's a separate job",sub:"Keep "+(many?"them":"it")+" open. Each job gets its own Pipeline line."},
+        {value:"option",label:many?"They were options for this job":"It was an option for this job",sub:"Decline "+(many?"them":"it")+". The customer picked this one."}
+      ],"Cancel");
+      if(!pick)return;
+      if(document.getElementById("feid").value!==id)return;
+      separateJobs=pick==="separate";
+    }
+  }
   var d=getFormData();
   await ensureEstNum(d);
   var idx=-1;for(var i=0;i<ests.length;i++){if(ests[i].id===id){idx=i;break}}
@@ -1921,6 +1953,9 @@ async function markStat(stat){
     }else{
       toast("Status: declined"+(hadSchedDate?" \u2014 calendar event removed":""));
     }
+  }else if(stat==="approved"&&leadId&&separateJobs){
+    toast("Status: approved \u2014 other estimates kept open");
+    await splitLead(leadId,sibs);
   }else if(stat==="approved"&&leadId){
     // Mirror of the decline-side sibling check above, added September 24, 2026: once one
     // option is approved, any other still-undecided estimate for the same lead (draft or
@@ -2206,13 +2241,107 @@ async function setLeadStatusFromPipeline(id,stat){
   await updateLeadStatus(id,"lost",true);
   toast("Lead marked lost"+(n?" — "+n+" estimate"+(n>1?"s":"")+" declined":"")+(cancelVisitToo?" — visit canceled":""));
 }
-function convertLead(id){
+// Split into separate jobs (v83, December 29, 2026). Several estimates on ONE lead are
+// treated as competing options for one job (approving one declines the rest, one Pipeline
+// row). When they're really separate jobs, this gives each its own Pipeline entry.
+// Finds the lead's draft/sent estimates, plus unlinked draft/sent ones with the same phone
+// or email (only when this is the customer's single open lead, so it's never ambiguous
+// whose they are). Approved-or-later work never moves; it stays on the original entry.
+function splitPlan(l){
+  if(!isLeadOpen(l))return null;
+  var linked=undecidedEstsFor(l.id),loose=[];
+  var others=leads.some(function(o){return o.id!==l.id&&isLeadOpen(o)&&contactMatches(l,o);});
+  if(!others)loose=ests.filter(function(e){return!e.leadId&&statusIn(e.status,EST_UNDECIDED_STATUSES)&&contactMatches(e,l);});
+  var byNum=function(a,b){return String(a.estNum||"").localeCompare(String(b.estNum||""),undefined,{numeric:true});};
+  var all=linked.sort(byNum).concat(loose.sort(byNum));
+  var committed=ests.some(function(e){return e.leadId===l.id&&statusIn(e.status,EST_COMMITTED_STATUSES);});
+  var keep=committed?null:all[0],move=committed?all:all.slice(1);
+  if(!move.length)return null;
+  return{keep:keep,move:move,all:all.slice().sort(byNum),committed:committed};
+}
+// Changes ONLY lead_id on the server row, and only while it's still draft/sent, so a stale
+// device can't overwrite an approval or newer edits. Throws if nothing matched.
+async function relinkEst(e,leadId){
+  var r=await fetch(SURL+"/rest/v1/fir_estimates?id=eq."+encodeURIComponent(e.id)+"&status=in.("+EST_UNDECIDED_STATUSES.join(",")+")",{method:"PATCH",headers:{"apikey":SKEY,"Authorization":"Bearer "+ATOKEN,"Content-Type":"application/json","Prefer":"return=representation"},body:JSON.stringify({lead_id:leadId})});
+  if(!r.ok)throw new Error(await r.text());
+  var rows=await r.json();
+  if(!rows.length)throw new Error((e.estNum||"An estimate")+" was changed on another device");
+  e.leadId=leadId;
+  // If it's loaded on the estimate screen, keep the form in step so a later Save there
+  // can't put the old link back.
+  var fe=document.getElementById("feid"),fl=document.getElementById("fleadid");
+  if(fe&&fl&&fe.value===e.id)fl.value=leadId;
+}
+// A second Pipeline line for the same customer. First saved with no email: lead-ack skips
+// a new lead without one, so the customer isn't sent another "Got your request". The
+// email goes on right after, as an update. Offline, both queue in that same order.
+async function createSiblingLead(l,desc,status){
+  var nl={id:uid(),name:l.name||"",phone:l.phone||"",email:"",address:l.address||"",source:l.source||"",jobDesc:desc||"",notes:"",status:status,created:l.created,clientId:l.clientId||null};
+  var ok=await qUp("fir_leads",l2db(nl));
+  nl.email=l.email||"";
+  if(nl.email){if(ok)await qUp("fir_leads",l2db(nl));else queueWrite("fir_leads","upsert",l2db(nl));}
+  leads.push(nl);
+  return nl;
+}
+// The original line now covers one job, so its description says which. The customer's
+// original wording is kept in the lead's notes.
+async function labelLeadByEst(l,e){
+  if(!e||!e.desc||e.desc===l.jobDesc)return;
+  if(l.jobDesc)l.notes=(l.notes?l.notes+"\n\n":"")+"Original request: "+l.jobDesc;
+  l.jobDesc=e.desc;
+  await qUp("fir_leads",l2db(l));
+}
+// Prompt shown whenever a customer who already has an estimate gets another (v83).
+// Resolves "open", "separate", "option", or null (cancel).
+function askSecondEstimate(l,existing,offerOpen){
+  var opts=[{value:"separate",label:"A separate job",sub:"Its own visit and invoice. Gets its own line in Pipeline."}];
+  if(statusIn(existing.status,EST_UNDECIDED_STATUSES))opts.push({value:"option",label:"Another option for the same job",sub:"The customer picks one, like repair or replace."});
+  if(offerOpen)opts.push({value:"open",label:"Open "+(existing.estNum||"the existing estimate"),sub:"Don't start a new one."});
+  return askChoice((l.name||"This customer")+" already has an estimate",(existing.estNum||"Estimate")+(existing.desc?": "+existing.desc.replace(/\s+/g," ").trim().slice(0,60):"")+". What is this new estimate for?",opts,"Cancel");
+}
+// Set by convertLead() when the new estimate is a separate job; its Pipeline line is
+// created by saveEst(), so backing out without saving leaves nothing behind.
+var separateFrom=null;
+var splitBusy=false;
+// approvedSibs: given by markStat() after "separate jobs" was already chosen there, so no
+// second confirm, and only those estimates move.
+async function splitLead(id,approvedSibs){
+  if(splitBusy)return;
+  var l=null;for(var i=0;i<leads.length;i++){if(leads[i].id===id){l=leads[i];break}}
+  var plan=approvedSibs?(l&&{keep:null,move:approvedSibs,all:approvedSibs,committed:true}):(l&&splitPlan(l));
+  if(!plan){renderLL();return;}
+  // Online only: a queued older copy of an estimate would undo the new link when it sent.
+  if(pendingQueue.length||navigator.onLine===false){alert(approvedSibs?"The other estimates stay open. You're offline, so they still share one Pipeline line. When the app shows Synced, tap Split into separate jobs on it.":"Some changes haven't synced yet, or you're offline. Try again when the app shows Synced. Nothing was changed.");return;}
+  var line=function(e){var d=(e.desc||"").replace(/\s+/g," ").trim();return(e.estNum||"Estimate")+"  "+fmt(e.total)+(d?"  "+d.slice(0,45)+(d.length>45?"...":""):"");};
+  if(!approvedSibs&&!confirm("Found "+plan.all.length+" open estimate"+(plan.all.length>1?"s":"")+" for "+(l.name||"this customer")+":\n\n"+plan.all.map(line).join("\n")+"\n\nGive each one its own line in Pipeline?"+(plan.committed?" The job already approved stays on the current line.":"")+"\n\nOnly do this if they're separate jobs, not options for the same job. No email is sent."))return;
+  splitBusy=true;var moved=0,stray=null;
+  try{
+    if(plan.keep&&plan.keep.leadId!==l.id)await relinkEst(plan.keep,l.id);
+    for(var m=0;m<plan.move.length;m++){
+      var e=plan.move[m];
+      var nl=await createSiblingLead(l,e.desc,e.status==="sent"?"quoted":"contacted");
+      stray=nl.id;
+      if(pendingQueue.length)throw new Error("Lost connection");// line not saved yet; don't link to it
+      await relinkEst(e,nl.id);
+      stray=null;moved++;
+    }
+    if(plan.keep)await labelLeadByEst(l,plan.keep);
+    toast("Split into separate jobs \u2014 "+moved+" line"+(moved>1?"s":"")+" added");
+  }catch(err){
+    console.error("Split failed:",err);
+    if(stray){leads=leads.filter(function(x){return x.id!==stray});await qDel("fir_leads",stray);}
+    alert("The split didn't finish ("+moved+" of "+plan.move.length+" moved). Your estimates are safe. Close and reopen the app, then tap Split into separate jobs again.\n\n"+(err&&err.message||""));
+  }finally{splitBusy=false;persistLocal();renderLL();renderDB();}
+}
+async function convertLead(id){
   var l=null;for(var i=0;i<leads.length;i++){if(leads[i].id===id){l=leads[i];break}}
   if(!l)return;
   var existingEst=null;
   for(var i=0;i<ests.length;i++){if(ests[i].leadId===id&&ests[i].status!=="declined"){existingEst=ests[i];break}}
   if(existingEst){
-    if(confirm("This lead has an open estimate ("+(existingEst.estNum||"")+"). Open it instead of starting a new one?")){
+    var what=await askSecondEstimate(l,existingEst,true);
+    if(!what)return;
+    if(what==="open"){
       openEF(existingEst.id);
       toast("Opening existing estimate");
       return;
@@ -2224,6 +2353,11 @@ function convertLead(id){
   document.getElementById("fce").value=l.email||"";
   document.getElementById("fca").value=l.address||"";
   document.getElementById("fjd").value=existingEst?"":(l.jobDesc||"");
+  if(what==="separate"){
+    separateFrom=id;
+    toast("New separate job \u2014 it gets its own Pipeline line when you save");
+    return;
+  }
   document.getElementById("fleadid").value=id;
   toast("Estimate started from lead \u2014 status updates once emailed");
 }
@@ -2350,6 +2484,11 @@ function renderLeadRow(l){
   var border=ageBorder(l.created);
   var dup=findDuplicateLead(l.phone,l.email,l.id);
   var dupLine=dup?('<div class="lim" style="color:#b8860b">⚠ Possible duplicate \u2014 matches another open lead: '+esc(dup.name||"")+' ('+dup.status+')</div>'):"";
+  // Both have their own estimate: separate jobs for one customer, not a duplicate (v83).
+  if(dup&&leadHasOpenEstimate(l.id)&&leadHasOpenEstimate(dup.id))dupLine='<div class="lim" style="color:#0a7a3c">Same customer, separate job</div>';
+  var split=splitPlan(l);
+  // No description on the lead: show its estimate's, so same-customer lines can be told apart.
+  var jd=l.jobDesc||"";if(!jd){for(var ji=0;ji<ests.length;ji++){if(ests[ji].leadId===l.id&&ests[ji].status!=="declined"){jd=ests[ji].desc||"";break}}}
   var returningClient=findClientMatch(l.phone,l.email,l.name);
   var returningLine=returningClient?('<div class="lim" style="color:#0a7a3c">↩ Returning client: '+esc(returningClient.name||"")+'</div>'):"";
   var ageColor=(Date.now()-l.created)>172800000?"color:#dc3545":(Date.now()-l.created)>86400000?"color:#fd7e14":"color:#28a745";
@@ -2370,7 +2509,7 @@ function renderLeadRow(l){
   // showVisit still includes "contacted"/"quoted" leads with nothing booked, but once you've
   // already talked to someone, sending an out-of-area email reads as strange, not helpful.
   // This only belongs on leads nobody's touched yet, same scope as "Awaiting your action".
-  return "<div class=\"li\" style=\"flex-wrap:wrap;gap:6px;"+border+"\"><div onclick=\"editLead('"+l.id+"')\" style=\"cursor:pointer;flex:1;min-width:160px\"><div class=\"lin\">"+esc(l.name)+"<span style=\"font-size:10px;font-weight:600;margin-left:7px;"+ageColor+"\">"+age+"</span>"+jobBadge+visitBadge+"</div><div class=\"lim\">"+esc(l.source||"")+(l.phone?" · "+telLink(l.phone):"")+(l.address?" · "+mapLink(l.address):"")+(l.jobDesc?"<br>"+esc(l.jobDesc.slice(0,60))+(l.jobDesc.length>60?"...":""):"")+"</div>"+returningLine+dupLine+"</div><div style=\"display:flex;gap:5px;align-items:center;flex-wrap:wrap\"><select style=\"font-size:11px;padding:3px 6px;border-radius:6px;width:auto\" onclick=\"event.stopPropagation()\" onchange=\"setLeadStatusFromPipeline('"+l.id+"',this.value)\">"+statOpts+"</select>"+(showVisit?"<button class=\"bs2\" style=\"padding:4px 9px;font-size:11px\" onclick=\"event.stopPropagation();openVisitModal('"+l.id+"')\">📅 Visit</button>":"")+(showRebook?"<button class=\"bs2\" style=\"padding:4px 9px;font-size:11px\" onclick=\"event.stopPropagation();openVisitModal('"+l.id+"')\">📅 Rebook visit</button>":"")+(isOpen?"<button class=\"bp\" style=\"padding:4px 9px;font-size:11px\" onclick=\"event.stopPropagation();convertLead('"+l.id+"')\">→ Estimate</button>":"")+(leadNeedsAction(l)?"<button class=\"bs2\" style=\"padding:4px 9px;font-size:11px;color:#888\" onclick=\"event.stopPropagation();markOutOfArea('"+l.id+"')\">Not in Area</button>":"")+"<button class=\"db2\" style=\"color:#dc3545;font-size:15px\" onclick=\"event.stopPropagation();delLead('"+l.id+"')\" title=\"Delete\">🗑</button></div></div>";
+  return "<div class=\"li\" style=\"flex-wrap:wrap;gap:6px;"+border+"\"><div onclick=\"editLead('"+l.id+"')\" style=\"cursor:pointer;flex:1;min-width:160px\"><div class=\"lin\">"+esc(l.name)+"<span style=\"font-size:10px;font-weight:600;margin-left:7px;"+ageColor+"\">"+age+"</span>"+jobBadge+visitBadge+"</div><div class=\"lim\">"+esc(l.source||"")+(l.phone?" · "+telLink(l.phone):"")+(l.address?" · "+mapLink(l.address):"")+(jd?"<br>"+esc(jd.slice(0,60))+(jd.length>60?"...":""):"")+"</div>"+returningLine+dupLine+"</div><div style=\"display:flex;gap:5px;align-items:center;flex-wrap:wrap\"><select style=\"font-size:11px;padding:3px 6px;border-radius:6px;width:auto\" onclick=\"event.stopPropagation()\" onchange=\"setLeadStatusFromPipeline('"+l.id+"',this.value)\">"+statOpts+"</select>"+(showVisit?"<button class=\"bs2\" style=\"padding:4px 9px;font-size:11px\" onclick=\"event.stopPropagation();openVisitModal('"+l.id+"')\">📅 Visit</button>":"")+(showRebook?"<button class=\"bs2\" style=\"padding:4px 9px;font-size:11px\" onclick=\"event.stopPropagation();openVisitModal('"+l.id+"')\">📅 Rebook visit</button>":"")+(isOpen?"<button class=\"bp\" style=\"padding:4px 9px;font-size:11px\" onclick=\"event.stopPropagation();convertLead('"+l.id+"')\">→ Estimate</button>":"")+(split?"<button class=\"bs2\" style=\"padding:4px 9px;font-size:11px\" onclick=\"event.stopPropagation();splitLead('"+l.id+"')\">Split into separate jobs</button>":"")+(leadNeedsAction(l)?"<button class=\"bs2\" style=\"padding:4px 9px;font-size:11px;color:#888\" onclick=\"event.stopPropagation();markOutOfArea('"+l.id+"')\">Not in Area</button>":"")+"<button class=\"db2\" style=\"color:#dc3545;font-size:15px\" onclick=\"event.stopPropagation();delLead('"+l.id+"')\" title=\"Delete\">🗑</button></div></div>";
 }
 function renderLL(){
   var q=(document.getElementById("lead-search")||{}).value||"";
@@ -2826,6 +2965,7 @@ function printInv(id){var inv=null;for(var i=0;i<invs.length;i++){if(invs[i].id=
 async function emailEst(){
   var id=document.getElementById("feid").value;
   if(!id){toast("Save first");return}
+  if(separateFrom)await saveEst();// a photo gives a new estimate an id before its first save; make its Pipeline line first (v83)
   var d=getFormData();
   await ensureEstNum(d);
   var idx=-1;for(var i=0;i<ests.length;i++){if(ests[i].id===id){idx=i;break}}
