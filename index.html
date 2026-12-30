@@ -820,7 +820,9 @@ async function findOrCreateClient(d){
   }
   if(match){
     if(leadNotes&&(!match.notes||match.notes.indexOf(leadNotes)===-1)){
-      match.notes=match.notes?(match.notes+"\n\n"+leadNotes):leadNotes;
+      // If the lead's note already contains everything on the client, use it as is, so the
+      // same text isn't added twice (v85).
+      match.notes=(match.notes&&leadNotes.indexOf(match.notes)===-1)?(match.notes+"\n\n"+leadNotes):leadNotes;
       await qUp("fir_clients",c2db(match));
       renderCL();
     }
@@ -1848,8 +1850,8 @@ async function saveEst(){
   // Separate job for a customer who already has one (v83): give it its own Pipeline line.
   async function linkToNewLine(from){
     var firstEst=ests.filter(function(x){return x.leadId===from.id&&statusIn(x.status,EST_OPEN_STATUSES)});
-    var sl=await createSiblingLead(from,d.desc,d.status==="sent"?"quoted":"contacted");
     if(firstEst.length===1)await labelLeadByEst(from,firstEst[0]);
+    var sl=await createSiblingLead(from,d.desc,d.status==="sent"?"quoted":"contacted");
     d.leadId=sl.id;justLinked=true;
     var fs=document.getElementById("fleadid");if(fs)fs.value=sl.id;
   }
@@ -2282,8 +2284,11 @@ async function relinkEst(e,leadId){
 // A second Pipeline line for the same customer. First saved with no email: lead-ack skips
 // a new lead without one, so the customer isn't sent another "Got your request". The
 // email goes on right after, as an update. Offline, both queue in that same order.
+// Notes are copied (v85), so a gate code shows on every job and still reaches the client
+// record if the first job is declined. Callers relabel the original line first, so all the
+// lines hold identical notes and findOrCreateClient()'s same-text guard adds them once.
 async function createSiblingLead(l,desc,status){
-  var nl={id:uid(),name:l.name||"",phone:l.phone||"",email:"",address:l.address||"",source:l.source||"",jobDesc:desc||"",notes:"",status:status,created:l.created,clientId:l.clientId||null};
+  var nl={id:uid(),name:l.name||"",phone:l.phone||"",email:"",address:l.address||"",source:l.source||"",jobDesc:desc||"",notes:l.notes||"",status:status,created:l.created,clientId:l.clientId||null};
   var ok=await qUp("fir_leads",l2db(nl));
   nl.email=l.email||"";
   if(nl.email){if(ok)await qUp("fir_leads",l2db(nl));else queueWrite("fir_leads","upsert",l2db(nl));}
@@ -2324,6 +2329,7 @@ async function splitLead(id,approvedSibs){
   splitBusy=true;var moved=0,stray=null;
   try{
     if(plan.keep&&plan.keep.leadId!==l.id)await relinkEst(plan.keep,l.id);
+    if(plan.keep)await labelLeadByEst(l,plan.keep);
     for(var m=0;m<plan.move.length;m++){
       var e=plan.move[m];
       var nl=await createSiblingLead(l,e.desc,e.status==="sent"?"quoted":"contacted");
@@ -2332,7 +2338,6 @@ async function splitLead(id,approvedSibs){
       await relinkEst(e,nl.id);
       stray=null;moved++;
     }
-    if(plan.keep)await labelLeadByEst(l,plan.keep);
     toast("Split into separate jobs \u2014 "+moved+" line"+(moved>1?"s":"")+" added");
   }catch(err){
     console.error("Split failed:",err);
